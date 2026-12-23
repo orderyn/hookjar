@@ -56,7 +56,11 @@ Fake requests also use disk space. A failed one is stored for 30 days, so watch
 - hookjar listens on `127.0.0.1` by default, so only the same machine can reach it.
   Tunnels such as `cloudflared` still work, because they run on that machine.
 - hookjar does not do HTTPS itself. On a public server, put Caddy, nginx or a tunnel
-  in front of it.
+  in front of it. [09 Deployment](09-deployment.md) shows how.
+- With hookjar and the app on different machines, `--bind` must be a private address
+  and the traffic between them should stay on a private network.
+- The health check can be reached from outside through the proxy. It only says whether
+  hookjar is working.
 
 ## Stored data
 

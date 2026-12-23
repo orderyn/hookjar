@@ -25,12 +25,22 @@ hookjar listen --forward http://localhost:8080/webhooks
 | `--max-attempts <n>` | `20` | Attempts before `failed` |
 | `--timeout <time>` | `30s` | How long the app has to reply |
 | `--concurrency <n>` | `10` | Deliveries at the same time |
+| `--priority <path>` | none | Send webhooks arriving on this path first. Can be used several times |
 | `--max-body <size>` | `25MiB` | Largest webhook accepted |
 | `--keep <time>` | `7d` | How long to keep delivered webhooks |
 | `--keep-failed <time>` | `30d` | How long to keep failed webhooks |
 
 Every option can also be an environment variable, such as `HOOKJAR_FORWARD`. That
 suits containers. There is no config file in the first version.
+
+**Choosing `--concurrency`:** multiply the webhooks per second by the seconds your app
+needs for one. For example, 200 per second × 0.05 s = 10. Add some room, but don't go
+above what the app can handle. A Spring Boot app, for example, often has only 10
+database connections.
+
+**Choosing `--priority`:** use the path that hookjar receives, not the path in your
+app. `/stripe` matches `/stripe` and `/stripe/refunds`, but not `/stripe-test`. In an
+environment variable, separate several paths with commas.
 
 ## status
 
@@ -69,11 +79,13 @@ hookjar replay 42
 hookjar replay --failed
 ```
 
-- `--to <url>` sends the webhook to a different address once.
+- `--to <url>` sends the webhook once to a different address, directly from the command,
+  and prints the result. It is meant for testing: there are no retries, and the
+  webhook's state doesn't change.
 - `--failed` replays every event whose latest delivery failed, after showing how
   many and asking. `--yes` skips the question.
-- If the server isn't running, the replay is saved and sent when it starts. The
-  command says so.
+- Without `--to`, the running server sends the replay. If it isn't running, the replay
+  is saved and sent when it starts. The command says so.
 
 Some senders put a time in the signature and expect it to be recent. When you
 replay an old webhook, your app may reject it for that reason.

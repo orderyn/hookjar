@@ -21,9 +21,9 @@ Duplicates are allowed and counted.
 | App dies and returns | Stop it, send webhooks, start it. All arrive, and no attempts were used up |
 | Disk full | Small test disk. Senders get `503`, and the app isn't sent the same webhook repeatedly |
 
-An early check of the storage design has passed: a Python writer using this schema
-was killed with `kill -9` 25 times, and all 47,225 saves it had confirmed were still
-there. It must be repeated against the real program.
+An early check of the storage design has passed: a Python writer using the first
+version of this schema was killed with `kill -9` 25 times, and all 47,225 saves it had
+confirmed were still there. It must be repeated against the real program.
 
 **What this cannot prove:** `kill -9` stops the program, not the machine. Surviving
 a power cut depends on `synchronous = FULL` and on the disk being honest about
@@ -41,6 +41,10 @@ These run against a test app that can be told how to reply.
 - **Give up:** the last attempt leads to `failed`, and replay works afterwards
 - **Paths:** each URL example in [02](02-architecture.md) and each attack in
   [06](06-security.md)
+- **Broken upload:** a body that ends early is not saved and gets no `200`
+- **Slots:** never more than the limit, a free slot is refilled at once, and no webhook
+  is sent twice at the same time
+- **Priority:** an important webhook gets the next free slot, and normal ones still move
 - **Cleanup:** never deletes a pending webhook
 - **Locking:** a second server on the same file refuses to start
 
@@ -50,6 +54,13 @@ Tests use a fake clock for retries, so nine hours of retries take milliseconds.
 
 One example app in Spring Boot and one in Node, each checking a signature and
 skipping duplicates. They are tests and documentation at the same time.
+
+## Works behind Caddy
+
+Run both setups from [09 Deployment](09-deployment.md) with a real Caddy. Stop the first
+hookjar in two ways: kill it, so connections are refused, and block its port, so they
+hang. In both cases new webhooks must get a `200` from the second, with their whole body,
+and without waiting for a health check.
 
 ## Benchmark
 

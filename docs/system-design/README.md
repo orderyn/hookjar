@@ -34,12 +34,13 @@ must skip events it has already handled. [Delivery](04-delivery.md) explains why
 | [06 Security](06-security.md) | What can go wrong when it faces the internet? |
 | [07 Testing](07-testing.md) | How do we prove the promise holds? |
 | [08 Decisions](08-decisions.md) | Why did we choose this, and what is still open? |
+| [09 Deployment](09-deployment.md) | Where does it run, and how do we add a backup? |
 
 ## Build order
 
 | Step | What works at the end |
 |---|---|
 | 1. Receive | Webhooks are saved, and `list` and `show` display them |
-| 2. Deliver | Webhooks reach your app, with retries and waiting while it is down |
+| 2. Deliver | Webhooks reach your app, important ones first, with retries and waiting while it is down |
 | 3. Recover | `replay`, `status` and automatic cleanup |
 | 4. Prove | Crash tests, benchmark, user guide, first release |
