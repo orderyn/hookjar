@@ -22,8 +22,8 @@ flowchart TB
 |---|---|
 | **Receiver** | Accepts the HTTP request, checks size and path, hands it to the Writer, and replies only after the save finishes |
 | **Writer** | The only part of the server that writes to the database. Groups waiting writes into one commit |
-| **Dispatcher** | Finds deliveries that are due and starts them, up to a limit. Tracks whether the app is reachable |
-| **Forwarder** | Sends one webhook to the app and reports the result |
+| **Dispatcher** | The one job that picks what to send. Starts due deliveries, up to a limit, and tracks whether the app is reachable |
+| **Forwarder** | Sends one webhook to the app and reports the result. Up to 10 run at once |
 | **Cleaner** | Deletes old finished webhooks |
 | **CLI** | Shows stored webhooks and adds replays |
 
@@ -41,7 +41,7 @@ sequenceDiagram
     W->>W: commit and sync to disk
     W-->>R: saved, id 42
     R-->>S: 200 OK
-    W-->>F: new work
+    W-->>F: wake up, new work
     F->>A: POST /webhooks/stripe
     A-->>F: 200 OK
     F->>W: mark delivered
@@ -55,7 +55,7 @@ sender.
 | Situation | Reply |
 |---|---|
 | Saved to disk | `200`, empty body |
-| Unsafe path (see [06 Security](06-security.md)) | `400` |
+| Unsafe path (see [06 Security](06-security.md)), or the body ends early | `400` |
 | Method other than `POST`, `PUT` or `PATCH` | `405` |
 | Request body arrives too slowly | `408` |
 | Body over the size limit | `413` |
@@ -77,7 +77,8 @@ nothing.
 | `http://localhost:8080` | `/hooks/github` | `/hooks/github` |
 
 **Body.** The exact bytes, never parsed or decompressed, so signature checks
-still work.
+still work. If the connection breaks before the whole body arrives, nothing is
+saved: half a webhook is worse than an error the sender can see.
 
 **Headers.** All of the sender's headers, except:
 

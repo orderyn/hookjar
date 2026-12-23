@@ -17,7 +17,8 @@ erDiagram
 - **deliveries**: the job of getting one event to the app. Receiving creates one,
   and each replay adds another, so the history is kept.
 - **attempts**: each HTTP call to the app and its result.
-- **targets**: apps that cannot be reached right now, so `status` can show them.
+- **targets**: the app, if it cannot be reached right now, so `status` can show it.
+  Cleared when the server starts.
 
 ```sql
 CREATE TABLE events (
@@ -33,7 +34,8 @@ CREATE TABLE deliveries (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id        INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   kind            TEXT    NOT NULL CHECK (kind IN ('auto', 'replay')),
-  target_override TEXT,                     -- only set by replay --to
+  priority        INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1)), -- 1 = important
+  sent_to         TEXT,                     -- only set by replay --to
   state           TEXT    NOT NULL DEFAULT 'pending'
                   CHECK (state IN ('pending', 'delivered', 'failed')),
   attempts        INTEGER NOT NULL DEFAULT 0,
@@ -41,7 +43,7 @@ CREATE TABLE deliveries (
   finished_at     INTEGER                   -- set when delivered or failed
 ) STRICT;
 
-CREATE INDEX deliveries_due   ON deliveries(next_attempt_at, id) WHERE state = 'pending';
+CREATE INDEX deliveries_due   ON deliveries(priority, next_attempt_at, id) WHERE state = 'pending';
 CREATE INDEX deliveries_event ON deliveries(event_id);
 CREATE INDEX deliveries_done  ON deliveries(state, finished_at) WHERE state <> 'pending';
 
@@ -69,6 +71,11 @@ never a stored event that nobody will deliver.
 
 The app's address is not stored with each delivery. Waiting webhooks follow the
 current `--forward`, so moving your app to another port doesn't strand them.
+
+The priority is decided once, when the webhook arrives. A replay copies it.
+
+An event's state is the state of its newest delivery. Test sends with
+`replay --to` are kept in the history but don't count.
 
 `PRAGMA user_version` records the schema version, for upgrades later.
 
@@ -99,10 +106,40 @@ A quick Python test of this schema with 2 KiB bodies, on one cloud machine:
 | Webhooks per commit | Saved per second |
 |---|---|
 | 1 | about 6,000 |
-| 32 | about 35,000 |
+| 32 | about 36,000 |
+| 64 | about 39,000 |
 
-Real disks can be much slower to sync, so read this as "grouping helps", not as a
-speed promise. [07 Testing](07-testing.md) covers the real benchmark.
+This measures storage only, not receiving over HTTP, and other disks can be much
+slower to sync. Read it as "grouping helps", not as a speed promise.
+[07 Testing](07-testing.md) covers the real benchmark.
+
+## Very large bursts
+
+In the same test, 1 million webhooks took 26 seconds to save and used 4.2 GB.
+
+| 1 million webhooks in... | Per second | Result |
+|---|---|---|
+| A day | 12 | Easy |
+| An hour | 278 | Easy |
+| A minute | 16,667 | Possible on a fast disk |
+| One second | 1,000,000 | Most get `503` |
+
+A webhook that can't be saved within 5 seconds gets a `503`. hookjar never claims to
+have saved something it didn't.
+
+Sending is the slower side. An app that needs 50 ms per webhook, 10 at a time,
+handles 200 per second, so 1 million take about 83 minutes. That is why
+[priority](04-delivery.md#priority) matters.
+
+## Reading is cheap
+
+With 1 million webhooks waiting, finding the next ones to send, with their bodies,
+took about 0.07 ms. After reopening the file, the first ones were ready in about
+1 ms. The file was already in the system's memory cache, so the first reads after a
+reboot will be slower.
+
+This is why there is no queue in memory. See
+[08 Decisions](08-decisions.md#8-no-queue-in-memory).
 
 ## Where the file lives
 

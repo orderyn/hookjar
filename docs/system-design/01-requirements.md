@@ -35,6 +35,7 @@ by hand.
 | R8 | Replay any stored webhook on request |
 | R9 | Work with an app in any language, with no library to install |
 | R10 | Run as one binary with one data file |
+| R11 | When webhooks are waiting, send the ones marked important first |
 
 ## Targets
 
@@ -48,8 +49,9 @@ These are goals to test against, not measured results.
 
 ## Not doing
 
-- **High availability.** There is one hookjar on one machine. If it is down, the
-  sender sees a failure, exactly as it would without hookjar.
+- **Full high availability.** Each hookjar works alone with its own file. A second
+  one can take over *receiving* (see [09 Deployment](09-deployment.md)), but not
+  the webhooks the first one still holds.
 - **Guaranteed order.** A retried webhook arrives after newer ones.
 - **Exactly-once delivery.** It isn't possible over HTTP without the app's help.
 - **Removing duplicates.** Each sender marks its events differently, so the app
