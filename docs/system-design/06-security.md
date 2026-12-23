@@ -11,7 +11,8 @@ its own machine. That is the main risk.
 | Fake webhooks | The app checks the sender's signature. hookjar keeps the bytes unchanged so this works |
 | Someone fills the disk or memory | Body size, memory and time limits. When the disk is full, reply `503` |
 | Someone reads stored webhooks | The database file is readable only by its owner |
-| Secrets appear on screen or in logs | `show` hides `Authorization` and `Cookie`. Logs never contain headers, bodies or query strings |
+| Secrets appear on screen or in logs | `show` hides the query string and headers such as `Authorization`, `Cookie` and tokens. Logs never contain headers, bodies or query strings |
+| A webhook contains codes that control the terminal | `list` and `show` print them as text, such as `\u001b` |
 | Traffic is read on the way | Use HTTPS in front of hookjar (below) |
 
 ## Keep outsiders on the webhook path

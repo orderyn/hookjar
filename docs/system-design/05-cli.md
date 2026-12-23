@@ -61,13 +61,38 @@ ID  RECEIVED  METHOD  PATH     STATE      TRIES  LAST RESULT
 42  9h ago    POST    /stripe  failed     20     500 in 12ms
 ```
 
-Options: `--failed`, `--pending`, `--limit <n>` (default 20), and `--json` for scripts.
+Options: `--failed`, `--pending`, `--limit <n>` (default 20), and `--json` for scripts:
+
+```json
+[
+  {
+    "id": 42,
+    "received_at": "2026-12-23T14:54:12.377Z",
+    "method": "POST",
+    "path": "/stripe",
+    "state": "failed",
+    "tries": 20,
+    "last_result": { "status": 500, "error": null, "duration_ms": 12 }
+  }
+]
+```
+
+`last_result` is `null` before the first try, and its `status` is `null` if there was no
+HTTP reply. Paths are shown without the query string, because it can contain secrets.
 
 ## show
 
-Prints headers, body and attempts. JSON bodies are formatted for reading, and
-`--raw` writes the exact bytes. The values of `Authorization` and `Cookie` are
-hidden unless you pass `--secrets`.
+Prints the headers, every try, and the body. The body comes last, so nothing in it can
+look like it came from hookjar.
+
+- JSON bodies get line breaks and indents. Nothing else in them changes.
+- `--raw` prints only the body, with its exact bytes. Use it to save the body to a file.
+- The query string is hidden unless you pass `--secrets`. So is the value of every header
+  whose name contains `authorization`, `cookie`, `token`, `secret`, `password`, `api-key`
+  or `apikey`.
+- Webhooks come from strangers, so control characters are printed as codes such as
+  `\u001b`. Otherwise a webhook could change what your terminal shows. `--raw` doesn't do
+  this.
 
 ## replay
 

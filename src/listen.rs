@@ -10,10 +10,7 @@ use crate::receiver::{self, Limits};
 use crate::writer::Writer;
 
 pub fn run(args: ListenArgs) -> Result<()> {
-    let path = match args.db {
-        Some(path) => path,
-        None => db::default_path()?,
-    };
+    let path = args.db.path()?;
     let _lock = ServerLock::acquire(&path)?;
     let (writer, writer_thread) = Writer::start(db::open(&path)?);
 
