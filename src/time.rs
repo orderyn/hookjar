@@ -1,4 +1,4 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Unix time in milliseconds, like all times in the database.
 pub fn now_ms() -> i64 {
@@ -8,16 +8,22 @@ pub fn now_ms() -> i64 {
     i64::try_from(since_1970.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// For example "5m". The largest unit is enough to read.
+pub fn short(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
 /// For example "5m ago". A time in the future counts as now, because clocks can
 /// be set back.
 pub fn ago(then_ms: i64, now_ms: i64) -> String {
-    let seconds = now_ms.saturating_sub(then_ms).max(0) / 1000;
-    match seconds {
-        0..60 => format!("{seconds}s ago"),
-        60..3600 => format!("{}m ago", seconds / 60),
-        3600..86400 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86400),
-    }
+    let passed = u64::try_from(now_ms.saturating_sub(then_ms)).unwrap_or(0);
+    format!("{} ago", short(Duration::from_millis(passed)))
 }
 
 #[cfg(test)]

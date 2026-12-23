@@ -22,6 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 
+use crate::forwarder::INSTANCE;
 use crate::path;
 use crate::time::now_ms;
 use crate::writer::{NewEvent, Writer};
@@ -29,7 +30,11 @@ use crate::writer::{NewEvent, Writer};
 pub const MAX_BODIES_IN_MEMORY: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
-pub struct Limits {
+pub struct Settings {
+    /// Webhooks that arrive on these paths, or below them, are sent first.
+    pub priority: Vec<String>,
+    /// Sent along with every webhook, to notice when one comes back.
+    pub instance: String,
     pub max_body: usize,
     /// All bodies that are being received or saved, together.
     pub bodies_in_memory: usize,
@@ -45,9 +50,11 @@ pub struct Limits {
     pub shutdown: Duration,
 }
 
-impl Limits {
-    pub fn new(max_body: usize) -> Self {
+impl Settings {
+    pub fn new(priority: Vec<String>, instance: String, max_body: usize) -> Self {
         Self {
+            priority,
+            instance,
             max_body,
             bodies_in_memory: MAX_BODIES_IN_MEMORY,
             connections: 512,
@@ -62,7 +69,7 @@ impl Limits {
 
 struct Receiver {
     writer: Writer,
-    limits: Limits,
+    settings: Settings,
     memory: Arc<Semaphore>,
 }
 
@@ -70,14 +77,14 @@ struct Receiver {
 pub async fn serve(
     listener: TcpListener,
     writer: Writer,
-    limits: Limits,
+    settings: Settings,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let connections = Arc::new(Semaphore::new(limits.connections));
+    let connections = Arc::new(Semaphore::new(settings.connections));
     let receiver = Arc::new(Receiver {
-        memory: Arc::new(Semaphore::new(limits.bodies_in_memory)),
+        memory: Arc::new(Semaphore::new(settings.bodies_in_memory)),
         writer: writer.clone(),
-        limits: limits.clone(),
+        settings: settings.clone(),
     });
     let graceful = GracefulShutdown::new();
     tokio::pin!(stop);
@@ -110,7 +117,10 @@ pub async fn serve(
     }
 
     drop(listener);
-    if timeout(limits.shutdown, graceful.shutdown()).await.is_err() {
+    if timeout(settings.shutdown, graceful.shutdown())
+        .await
+        .is_err()
+    {
         tracing::warn!("some requests did not finish in time");
     }
     Ok(())
@@ -119,7 +129,7 @@ pub async fn serve(
 impl Receiver {
     async fn connection(self: Arc<Self>, stream: TcpStream, watcher: Watcher) {
         let started = Arc::new(AtomicBool::new(false));
-        let first_request = self.limits.first_request;
+        let first_request = self.settings.first_request;
 
         let service = service_fn({
             let started = started.clone();
@@ -133,7 +143,7 @@ impl Receiver {
         let connection = watcher.watch(
             http1::Builder::new()
                 .timer(TokioTimer::new())
-                .header_read_timeout(self.limits.idle)
+                .header_read_timeout(self.settings.idle)
                 .max_buf_size(64 * 1024)
                 .serve_connection(TokioIo::new(stream), service),
         );
@@ -184,15 +194,19 @@ impl Receiver {
         if !path::is_safe(request.uri().path()) {
             return Err(Refusal::UnsafePath);
         }
+        if self.sent_this(request.headers()) {
+            return Err(Refusal::Loop);
+        }
 
         let (parts, body) = request.into_parts();
-        let (body, memory) = timeout(self.limits.body, self.read(body))
+        let (body, memory) = timeout(self.settings.body, self.read(body))
             .await
             .map_err(|_| Refusal::TooSlow)??;
         let bytes = body.len();
 
         let event = NewEvent {
             received_at,
+            important: self.is_important(parts.uri.path()),
             method: parts.method.to_string(),
             path: match parts.uri.path_and_query() {
                 Some(path) => path.to_string(),
@@ -202,10 +216,25 @@ impl Receiver {
             body,
             _memory: memory,
         };
-        match timeout(self.limits.save, self.writer.save(event)).await {
+        match timeout(self.settings.save, self.writer.save(event)).await {
             Ok(Ok(id)) => Ok((id, bytes)),
             Ok(Err(_)) | Err(_) => Err(Refusal::NotSaved),
         }
+    }
+
+    fn is_important(&self, path: &str) -> bool {
+        let priority = &self.settings.priority;
+        priority.iter().any(|folder| path::is_under(path, folder))
+    }
+
+    /// If `--forward` leads back to hookjar, each webhook would become a new one,
+    /// without end.
+    fn sent_this(&self, headers: &HeaderMap) -> bool {
+        let mut senders = headers
+            .get_all(INSTANCE)
+            .iter()
+            .flat_map(|value| value.as_bytes().split(|&byte| byte == b','));
+        senders.any(|id| id.trim_ascii() == self.settings.instance.as_bytes())
     }
 
     /// Fails unless the whole body arrived.
@@ -213,7 +242,7 @@ impl Receiver {
         &self,
         mut body: Incoming,
     ) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>), Refusal> {
-        if body.size_hint().lower() > self.limits.max_body as u64 {
+        if body.size_hint().lower() > self.settings.max_body as u64 {
             return Err(Refusal::TooLarge);
         }
 
@@ -223,7 +252,7 @@ impl Receiver {
             let Ok(data) = frame.map_err(|_| Refusal::Incomplete)?.into_data() else {
                 continue; // trailers
             };
-            if bytes.len() + data.len() > self.limits.max_body {
+            if bytes.len() + data.len() > self.settings.max_body {
                 return Err(Refusal::TooLarge);
             }
             // Count what really arrived. Counting the announced size would let
@@ -245,7 +274,7 @@ impl Receiver {
         if path != "/_hookjar/health" || ![Method::GET, Method::HEAD].contains(method) {
             return reply(StatusCode::NOT_FOUND, "not found");
         }
-        match timeout(self.limits.save, self.writer.check()).await {
+        match timeout(self.settings.save, self.writer.check()).await {
             Ok(Ok(())) => reply(StatusCode::OK, "ok"),
             Ok(Err(_)) | Err(_) => reply(StatusCode::SERVICE_UNAVAILABLE, "can't save webhooks"),
         }
@@ -255,6 +284,7 @@ impl Receiver {
 #[derive(Clone, Copy, Debug)]
 enum Refusal {
     UnsafePath,
+    Loop,
     Incomplete,
     Method,
     TooSlow,
@@ -267,6 +297,10 @@ impl Refusal {
     fn reply(self) -> (StatusCode, &'static str) {
         match self {
             Self::UnsafePath => (StatusCode::BAD_REQUEST, "unsafe path"),
+            Self::Loop => (
+                StatusCode::LOOP_DETECTED,
+                "this hookjar sent it. --forward must lead to your app",
+            ),
             Self::Incomplete => (StatusCode::BAD_REQUEST, "the body ended early"),
             Self::Method => (StatusCode::METHOD_NOT_ALLOWED, "send webhooks with POST"),
             Self::TooSlow => (StatusCode::REQUEST_TIMEOUT, "the body arrived too slowly"),
@@ -321,15 +355,15 @@ mod tests {
         _dir: TempDir,
     }
 
-    fn small() -> Limits {
-        Limits {
+    fn small() -> Settings {
+        Settings {
             max_body: 1000,
             bodies_in_memory: 1500,
-            ..Limits::new(0)
+            ..Settings::new(Vec::new(), "me".into(), 0)
         }
     }
 
-    async fn start(limits: Limits, prepare: impl FnOnce(&Connection)) -> TestServer {
+    async fn start(settings: Settings, prepare: impl FnOnce(&Connection)) -> TestServer {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("hookjar.db");
         let db = db::open(&file).unwrap();
@@ -339,7 +373,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
-        let done = tokio::spawn(serve(listener, writer, limits, async {
+        let done = tokio::spawn(serve(listener, writer, settings, async {
             let _ = stopped.await;
         }));
         TestServer {
@@ -487,11 +521,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_that_stalls_gets_408() {
-        let limits = Limits {
+        let settings = Settings {
             body: Duration::from_millis(300),
             ..small()
         };
-        let server = start(limits, |_| {}).await;
+        let server = start(settings, |_| {}).await;
         let stalled = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nonly this";
 
         assert_eq!(server.send(stalled).await.0, 408);
@@ -500,11 +534,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_that_never_finishes_its_headers_is_cut_off() {
-        let limits = Limits {
+        let settings = Settings {
             first_request: Duration::from_millis(300),
             ..small()
         };
-        let server = start(limits, |_| {}).await;
+        let server = start(settings, |_| {}).await;
         for start in ["", "POST / HTTP/1.1\r\nHost: x\r\n"] {
             let mut stream = server.connect().await;
             stream.write_all(start.as_bytes()).await.unwrap();
@@ -518,11 +552,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_reused_connection_may_be_idle_for_longer() {
-        let limits = Limits {
+        let settings = Settings {
             first_request: Duration::from_millis(500),
             ..small()
         };
-        let server = start(limits, |_| {}).await;
+        let server = start(settings, |_| {}).await;
         let mut stream = server.connect().await;
         for _ in 0..2 {
             stream.write_all(post("/", "x").as_bytes()).await.unwrap();

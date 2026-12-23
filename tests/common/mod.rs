@@ -2,46 +2,83 @@
 #![allow(dead_code)] // each test file uses a part of this
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Nothing listens there, so webhooks stay in the database.
+pub const NO_APP: &str = "http://127.0.0.1:1/webhooks";
 
 pub struct Server {
     pub process: Child,
     pub address: SocketAddr,
+    log: Arc<Mutex<String>>,
 }
 
 impl Server {
     pub fn start(db: &Path) -> Self {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_hookjar"))
-            .args(["listen", "--port", "0", "--db"])
-            .arg(db)
+        Self::start_with(db, &["--forward", NO_APP])
+    }
+
+    pub fn start_with(db: &Path, options: &[&str]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hookjar"));
+        command.args(["listen", "--port", "0", "--db"]).arg(db);
+        Self::run(command.args(options))
+    }
+
+    pub fn run(command: &mut Command) -> Self {
+        let mut process = command
             .stderr(Stdio::piped())
             .spawn()
             .expect("hookjar should start");
 
-        let mut log = BufReader::new(process.stderr.take().unwrap());
+        let mut lines = BufReader::new(process.stderr.take().unwrap());
         let mut seen = String::new();
         let address = loop {
-            let mut line = String::new();
-            let n = log.read_line(&mut line).unwrap();
+            let n = lines.read_line(&mut seen).unwrap();
             assert_ne!(n, 0, "hookjar stopped early:\n{seen}");
-            if let Some((_, address)) = line.trim().split_once("listening on http://") {
+            if let Some((_, address)) = seen.trim().split_once("listening on http://") {
                 break address.parse().unwrap();
             }
-            seen.push_str(&line);
         };
+        let log = Arc::new(Mutex::new(seen));
         // Keep reading, or hookjar would block once the pipe is full.
-        std::thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
+        thread::spawn({
+            let log = log.clone();
+            move || {
+                for line in lines.lines().map_while(Result::ok) {
+                    *log.lock().unwrap() += &(line + "\n");
+                }
+            }
+        });
 
-        Self { process, address }
+        Self {
+            process,
+            address,
+            log,
+        }
+    }
+
+    pub fn log(&self) -> String {
+        self.log.lock().unwrap().clone()
     }
 
     /// `kill -9`: no chance to clean up.
     pub fn kill(&mut self) {
         self.process.kill().unwrap();
         self.process.wait().unwrap();
+    }
+
+    /// Asks it to stop, and returns its exit code.
+    #[cfg(unix)]
+    pub fn stop(&mut self) -> Option<i32> {
+        let pid = self.process.id().to_string();
+        assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+        self.process.wait().unwrap().code()
     }
 }
 
@@ -58,7 +95,8 @@ pub fn post(address: SocketAddr, path: &str, body: &[u8]) -> std::io::Result<u16
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     write!(
         stream,
-        "POST {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: test\r\nX-Test: secret-header\r\n\
+         Connection: close\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)?;
@@ -69,4 +107,124 @@ pub fn post(address: SocketAddr, path: &str, body: &[u8]) -> std::io::Result<u16
         .strip_prefix("HTTP/1.1 ")
         .and_then(|rest| rest.get(..3)?.parse().ok())
         .ok_or_else(|| std::io::ErrorKind::UnexpectedEof.into())
+}
+
+/// The app that webhooks are for. It is down again when this is dropped.
+pub struct App {
+    pub address: SocketAddr,
+    requests: Arc<Mutex<Vec<Request>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// The first line and the headers.
+    pub head: Vec<String>,
+    pub body: Vec<u8>,
+}
+
+impl App {
+    /// `reply` gets each request and returns the status to answer with.
+    pub fn start(address: &str, reply: impl Fn(&Request) -> u16 + Send + Sync + 'static) -> Self {
+        Self::start_on(address, reply, Some)
+    }
+
+    /// `wrap` can add encryption to a connection.
+    pub fn start_on<S: Read + Write>(
+        address: &str,
+        reply: impl Fn(&Request) -> u16 + Send + Sync + 'static,
+        wrap: impl Fn(TcpStream) -> Option<S> + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind(address).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new((reply, wrap, requests.clone()));
+        let thread = thread::spawn({
+            let stop = stop.clone();
+            move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let (stream, shared) = (stream.unwrap(), shared.clone());
+                    thread::spawn(move || {
+                        let (reply, wrap, requests) = &*shared;
+                        if let Some(mut stream) = wrap(stream) {
+                            // An error means that hookjar went away.
+                            let _ = serve_one(&mut stream, reply, requests);
+                        }
+                    });
+                }
+            }
+        });
+        Self {
+            address,
+            requests,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}/webhooks", self.address)
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Wakes the thread up, so that it stops listening.
+        let _ = TcpStream::connect(self.address);
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+fn serve_one(
+    stream: &mut (impl Read + Write),
+    reply: &impl Fn(&Request) -> u16,
+    requests: &Mutex<Vec<Request>>,
+) -> std::io::Result<()> {
+    let mut request = Request::default();
+    let mut length = 0;
+    {
+        let mut input = BufReader::new(&mut *stream);
+        loop {
+            let mut line = String::new();
+            input.read_line(&mut line)?;
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("content-length: ") {
+                length = value.parse().unwrap();
+            }
+            request.head.push(line.to_owned());
+        }
+        request.body.resize(length, 0);
+        input.read_exact(&mut request.body)?;
+    }
+    if request.head.is_empty() {
+        return Ok(());
+    }
+    requests.lock().unwrap().push(request.clone());
+    let status = reply(&request);
+    write!(
+        stream,
+        "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: 13\r\n\r\nfrom the app\n"
+    )?;
+    stream.flush()
+}
+
+pub fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "waited too long until {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
 }

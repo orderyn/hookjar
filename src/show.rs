@@ -2,14 +2,16 @@
 
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::cli::ShowArgs;
 use crate::db;
-use crate::output::{self, Outcome, is_json, one_line, write_json, write_text};
-use crate::time::{ago, now_ms};
+use crate::outcome::Outcome;
+use crate::output::{self, is_json, one_line, shorten, write_json, write_text};
+use crate::time::{ago, now_ms, short};
 
 /// Header names that contain one of these have a secret as their value.
 /// Signatures aren't secret, and they help when a check fails.
@@ -23,6 +25,7 @@ const SECRET: [&str; 7] = [
     "apikey",
 ];
 const HIDDEN: &str = "(hidden, use --secrets to see it)";
+const MAX_REPLY_WIDTH: usize = 200;
 
 #[derive(Debug)]
 struct Webhook {
@@ -35,8 +38,18 @@ struct Webhook {
     body: Vec<u8>,
     state: String,
     tries: i64,
-    /// When each try started, and how it ended.
-    history: Vec<(String, Outcome)>,
+    next_attempt_at: i64,
+    history: Vec<Try>,
+    /// Why the app can't be reached, if it can't.
+    app_is_down: Option<String>,
+}
+
+#[derive(Debug)]
+struct Try {
+    started_at: String,
+    outcome: Outcome,
+    /// The start of the app's reply.
+    reply: Vec<u8>,
 }
 
 pub fn run(args: ShowArgs) -> Result<()> {
@@ -59,7 +72,7 @@ fn load(path: &Path, id: i64) -> Result<Webhook> {
     webhook.history = tx
         .prepare(
             "SELECT strftime('%Y-%m-%d %H:%M:%S UTC', a.started_at / 1000, 'unixepoch'),
-                    a.duration_ms, a.status_code, a.error
+                    a.duration_ms, a.status_code, a.error, coalesce(a.response_body, x'')
              FROM deliveries d JOIN attempts a ON a.delivery_id = d.id
              WHERE d.event_id = ?
              ORDER BY a.id",
@@ -70,16 +83,24 @@ fn load(path: &Path, id: i64) -> Result<Webhook> {
                 status: row.get(2)?,
                 error: row.get(3)?,
             };
-            Ok((row.get(0)?, outcome))
+            Ok(Try {
+                started_at: row.get(0)?,
+                outcome,
+                reply: row.get(4)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    webhook.app_is_down = tx
+        .query_row("SELECT last_error FROM targets", [], |row| row.get(0))
+        .optional()?;
     Ok(webhook)
 }
 
 fn read(db: &Connection, id: i64) -> rusqlite::Result<Option<Webhook>> {
     db.query_row(
         "SELECT strftime('%Y-%m-%d %H:%M:%S UTC', e.received_at / 1000, 'unixepoch'),
-                e.received_at, e.method, e.path, e.headers, e.body, d.state, d.attempts
+                e.received_at, e.method, e.path, e.headers, e.body, d.state, d.attempts,
+                d.next_attempt_at
          FROM events e
          JOIN deliveries d ON d.id =
            (SELECT max(id) FROM deliveries WHERE event_id = e.id AND sent_to IS NULL)
@@ -96,7 +117,9 @@ fn read(db: &Connection, id: i64) -> rusqlite::Result<Option<Webhook>> {
                 body: row.get(5)?,
                 state: row.get(6)?,
                 tries: row.get(7)?,
+                next_attempt_at: row.get(8)?,
                 history: Vec::new(),
+                app_is_down: None,
             })
         },
     )
@@ -109,16 +132,11 @@ fn write(out: &mut impl Write, webhook: &Webhook, secrets: bool, now: i64) -> io
         Some((path, _)) if !secrets => format!("{}?{HIDDEN}", one_line(path)),
         _ => one_line(&webhook.path),
     };
-    let tries = match webhook.tries {
-        0 => "not tried yet".into(),
-        1 => "1 try".into(),
-        n => format!("{n} tries"),
-    };
     let age = ago(webhook.received_ms, now);
     writeln!(out, "Webhook   {}", webhook.id)?;
     writeln!(out, "Received  {} ({age})", webhook.received_at)?;
     writeln!(out, "Request   {} {path}", webhook.method)?;
-    writeln!(out, "State     {}, {tries}", webhook.state)?;
+    writeln!(out, "State     {}", state(webhook, now))?;
 
     writeln!(out, "\nHeaders")?;
     let headers = String::from_utf8_lossy(&webhook.headers);
@@ -131,8 +149,13 @@ fn write(out: &mut impl Write, webhook: &Webhook, secrets: bool, now: i64) -> io
 
     if !webhook.history.is_empty() {
         writeln!(out, "\nTries")?;
-        for (started, outcome) in &webhook.history {
-            writeln!(out, "  {started}  {}", one_line(&outcome.to_string()))?;
+        for one in &webhook.history {
+            let outcome = one_line(&one.outcome.to_string());
+            writeln!(out, "  {}  {outcome}", one.started_at)?;
+            let reply = one_paragraph(&one.reply);
+            if !one.outcome.is_success() && !reply.is_empty() {
+                writeln!(out, "    {reply}")?;
+            }
         }
     }
 
@@ -161,6 +184,31 @@ fn write(out: &mut impl Write, webhook: &Webhook, secrets: bool, now: i64) -> io
     }
 }
 
+/// For example "pending, 3 tries, the next in 12s".
+fn state(webhook: &Webhook, now: i64) -> String {
+    let tries = match webhook.tries {
+        0 => "not tried yet".into(),
+        1 => "1 try".into(),
+        n => format!("{n} tries"),
+    };
+    let mut text = format!("{}, {tries}", webhook.state);
+    if webhook.state == "pending" {
+        if let Some(error) = &webhook.app_is_down {
+            text += &format!(". The app is down: {}", one_line(error));
+        } else if let Ok(wait @ 1..) = u64::try_from(webhook.next_attempt_at - now) {
+            text += &format!(", the next in {}", short(Duration::from_millis(wait)));
+        }
+    }
+    text
+}
+
+/// Many apps say in their reply what went wrong.
+fn one_paragraph(reply: &[u8]) -> String {
+    let text = String::from_utf8_lossy(reply);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    shorten(one_line(&words.join(" ")), MAX_REPLY_WIDTH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,7 +224,9 @@ mod tests {
             body: body.to_vec(),
             state: "pending".into(),
             tries: 0,
+            next_attempt_at: 1_000,
             history: Vec::new(),
+            app_is_down: None,
         }
     }
 
@@ -191,14 +241,21 @@ mod tests {
         let mut webhook = webhook(b"host: x\r\nx-empty: \r\n", br#"{"a":1}"#);
         webhook.state = "delivered".into();
         webhook.tries = 2;
-        for (status, error) in [(None, Some("timed out\n")), (Some(200), None)] {
-            let outcome = Outcome {
-                status,
-                error: error.map(String::from),
-                duration_ms: 38,
-            };
-            let started = "2026-12-23 14:54:13 UTC".into();
-            webhook.history.push((started, outcome));
+        webhook.app_is_down = Some("that doesn't matter anymore".into());
+        for (status, error, reply) in [
+            (None, Some("timed out\n"), &b""[..]),
+            (Some(500), None, b"<pre>\r\n  No such\x1b[2J column</pre>\n"),
+            (Some(200), None, b"ok"),
+        ] {
+            webhook.history.push(Try {
+                started_at: "2026-12-23 14:54:13 UTC".into(),
+                outcome: Outcome {
+                    status,
+                    error: error.map(String::from),
+                    duration_ms: 38,
+                },
+                reply: reply.to_vec(),
+            });
         }
 
         assert_eq!(
@@ -216,6 +273,8 @@ Headers
                 + r#"
 Tries
   2026-12-23 14:54:13 UTC  timed out\u000a
+  2026-12-23 14:54:13 UTC  500 in 38ms
+    <pre> No such\u001b[2J column</pre>
   2026-12-23 14:54:13 UTC  200 in 38ms
 
 Body (7 bytes)
@@ -224,6 +283,34 @@ Body (7 bytes)
 }
 "#
         );
+    }
+
+    #[test]
+    fn says_why_a_webhook_is_still_waiting() {
+        let mut webhook = webhook(b"", b"");
+        assert_eq!(state(&webhook, 4_000), "pending, not tried yet");
+        webhook.app_is_down = Some("connection refused\n".into());
+        let expected = "pending, not tried yet. The app is down: connection refused\\u000a";
+        assert_eq!(state(&webhook, 4_000), expected);
+
+        webhook.app_is_down = None;
+        webhook.tries = 1;
+        webhook.next_attempt_at = 8_000;
+        assert_eq!(state(&webhook, 4_000), "pending, 1 try, the next in 4s");
+        webhook.next_attempt_at = 4_000;
+        assert_eq!(state(&webhook, 4_000), "pending, 1 try");
+        webhook.tries = 20;
+        webhook.state = "failed".into();
+        webhook.next_attempt_at = 8_000;
+        assert_eq!(state(&webhook, 4_000), "failed, 20 tries");
+    }
+
+    #[test]
+    fn a_long_reply_is_cut() {
+        assert_eq!(one_paragraph(b""), "");
+        assert_eq!(one_paragraph(b" \n "), "");
+        let long = one_paragraph("é".repeat(2048).as_bytes());
+        assert_eq!(long, format!("{}…", "é".repeat(199)));
     }
 
     #[test]

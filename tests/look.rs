@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use common::{Server, post};
+use common::{Server, post, wait_until};
 
 fn hookjar(db: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hookjar"));
@@ -38,6 +38,9 @@ fn look_while_the_server_runs_and_after_it_was_killed() {
     assert_eq!(post(server.address, "/stripe?a=1", body).unwrap(), 200);
     let binary = b"\x00\xff\r\n\x1f\x8b";
     assert_eq!(post(server.address, "/github", binary).unwrap(), 200);
+    wait_until("it noticed that there is no app", || {
+        stdout(&db, &["list"]).contains("app is down")
+    });
 
     for running in [true, false] {
         if !running {
@@ -51,8 +54,10 @@ fn look_while_the_server_runs_and_after_it_was_killed() {
             .collect();
         assert_eq!(lines.len(), 3, "{table}");
         assert_eq!(lines[1][0], "2", "{table}");
-        assert_eq!(lines[1][3..], ["POST", "/github", "pending", "0", "-"]);
-        assert_eq!(lines[2][3..], ["POST", "/stripe", "pending", "0", "-"]);
+        for (line, path) in [(1, "/github"), (2, "/stripe")] {
+            let expected = ["POST", path, "pending", "0", "app", "is", "down"];
+            assert_eq!(lines[line][3..], expected);
+        }
 
         let json: serde_json::Value =
             serde_json::from_str(&stdout(&db, &["list", "--json", "--limit", "1"])).unwrap();
@@ -62,6 +67,7 @@ fn look_while_the_server_runs_and_after_it_was_killed() {
 
         let shown = stdout(&db, &["show", "1"]);
         assert!(shown.contains("POST /stripe?(hidden"), "{shown}");
+        assert!(shown.contains("The app is down: "), "{shown}");
         assert!(shown.ends_with("{\n  \"hello\": \"world\"\n}\n"), "{shown}");
         assert_eq!(run(&db, &["show", "2", "--raw"]).stdout, binary);
     }

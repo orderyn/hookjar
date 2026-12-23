@@ -34,7 +34,25 @@ fn wrong_usage_exits_with_2() {
         &[][..],
         &["--no-such-option"],
         &["no-such-command"],
-        &["listen", "--max-body", "0"],
+        &["listen"],
+        &["listen", "--forward", "localhost:8080"],
+        &["listen", "--forward", "http://localhost", "--max-body", "0"],
+        &["listen", "--forward", "http://localhost", "--timeout", "30"],
+        &[
+            "listen",
+            "--forward",
+            "http://localhost",
+            "--concurrency",
+            "0",
+        ],
+        &[
+            "listen",
+            "--forward",
+            "http://localhost",
+            "--max-attempts",
+            "0",
+        ],
+        &["listen", "--forward", "http://localhost", "--priority", "a"],
     ] {
         let out = hookjar(args);
 

@@ -2,12 +2,14 @@
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 
 use crate::db;
 use crate::receiver::MAX_BODIES_IN_MEMORY;
+use crate::target::Target;
 
 /// Receives webhooks for your app, saves them, and retries until your app accepts them.
 #[derive(Debug, Parser)]
@@ -19,7 +21,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Receive webhooks and save them. Delivering them to your app isn't built yet.
+    /// Receive webhooks, save them, and deliver them to your app.
     Listen(ListenArgs),
     /// Show the newest webhooks and their state.
     List(ListArgs),
@@ -42,6 +44,10 @@ impl DbArg {
 
 #[derive(Debug, Args)]
 pub struct ListenArgs {
+    /// Your app's address, such as http://localhost:8080/webhooks.
+    #[arg(long, env = "HOOKJAR_FORWARD", value_name = "URL")]
+    pub forward: Target,
+
     /// Port to listen on. 0 picks a free one.
     #[arg(long, env = "HOOKJAR_PORT", default_value_t = 4000)]
     pub port: u16,
@@ -52,6 +58,38 @@ pub struct ListenArgs {
 
     #[command(flatten)]
     pub db: DbArg,
+
+    /// How often to try a webhook that your app doesn't accept.
+    #[arg(
+        long,
+        env = "HOOKJAR_MAX_ATTEMPTS",
+        default_value_t = 20,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub max_attempts: u32,
+
+    /// How long your app has to reply, such as 30s or 2m.
+    #[arg(long, env = "HOOKJAR_TIMEOUT", default_value = "30s", value_parser = parse_timeout)]
+    pub timeout: Duration,
+
+    /// How many webhooks to send at the same time.
+    #[arg(
+        long,
+        env = "HOOKJAR_CONCURRENCY",
+        default_value_t = 10,
+        value_parser = clap::value_parser!(u16).range(1..=1000)
+    )]
+    pub concurrency: u16,
+
+    /// Send webhooks that arrive on this path first. Can be used several times.
+    #[arg(
+        long,
+        env = "HOOKJAR_PRIORITY",
+        value_name = "PATH",
+        value_delimiter = ',',
+        value_parser = parse_path
+    )]
+    pub priority: Vec<String>,
 
     /// Largest webhook to accept, such as 500KB or 25MiB.
     #[arg(long, env = "HOOKJAR_MAX_BODY", default_value = "25MiB", value_parser = parse_max_body)]
@@ -106,6 +144,41 @@ fn parse_max_body(text: &str) -> Result<usize, String> {
     Ok(bytes)
 }
 
+fn parse_timeout(text: &str) -> Result<Duration, String> {
+    let time = parse_time(text)?;
+    if time > Duration::from_secs(60 * 60) {
+        return Err("must be 1h or less".into());
+    }
+    Ok(time)
+}
+
+fn parse_path(text: &str) -> Result<String, String> {
+    if !text.starts_with('/') || text.contains(['?', '#']) {
+        return Err("must be a path such as /stripe".into());
+    }
+    Ok(text.into())
+}
+
+fn parse_time(text: &str) -> Result<Duration, String> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, unit) = text.split_at(digits);
+
+    let factor = match unit.trim() {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        _ => return Err("use a number with s, m or h, such as 30s".into()),
+    };
+
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(factor))
+        .filter(|&seconds| seconds > 0)
+        .map(Duration::from_secs)
+        .ok_or_else(|| "must be a whole number above 0".into())
+}
+
 fn parse_size(text: &str) -> Result<usize, String> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let (number, unit) = text.split_at(digits);
@@ -154,6 +227,47 @@ mod tests {
             "99999999999999999999",
         ] {
             assert!(parse_size(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(parse_timeout("30s"), Ok(Duration::from_secs(30)));
+        assert_eq!(parse_timeout("2 m"), Ok(Duration::from_secs(120)));
+        assert_eq!(parse_timeout("1h"), Ok(Duration::from_secs(3600)));
+
+        for bad in [
+            "",
+            "30",
+            "0s",
+            "-1s",
+            "1.5s",
+            "30 bananas",
+            "61m",
+            "99999999999999999h",
+        ] {
+            assert!(parse_timeout(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn priority_can_be_repeated_or_separated_with_commas() {
+        let parse = |options: &[&str]| {
+            let start = ["hookjar", "listen", "--forward", "http://localhost"];
+            match Cli::try_parse_from(start.iter().chain(options)) {
+                Ok(Cli {
+                    command: Command::Listen(args),
+                }) => Some(args.priority),
+                _ => None,
+            }
+        };
+        assert_eq!(parse(&[]).unwrap(), [""; 0]);
+        assert_eq!(
+            parse(&["--priority", "/a", "--priority", "/b,/c/d"]).unwrap(),
+            ["/a", "/b", "/c/d"]
+        );
+        for bad in ["stripe", "", "/a,", "/a?b", "http://localhost/a"] {
+            assert!(parse(&["--priority", bad]).is_none(), "{bad:?}");
         }
     }
 

@@ -3,33 +3,13 @@
 //! Webhooks come from strangers. Printed as they are, they could contain codes
 //! that make the terminal hide or change what it shows.
 
-use std::fmt;
 use std::io::{self, BufWriter, StdoutLock, Write};
 
 use anyhow::{Context, Result};
-use serde::Serialize;
 use serde::de::IgnoredAny;
 
 /// Deeper JSON isn't indented further, or a small body could print gigabytes.
 const MAX_INDENT: usize = 32;
-
-/// How one try to deliver a webhook ended.
-#[derive(Debug, Serialize)]
-pub struct Outcome {
-    pub status: Option<u16>,
-    pub error: Option<String>,
-    pub duration_ms: i64,
-}
-
-impl fmt::Display for Outcome {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match (self.status, &self.error) {
-            (Some(status), _) => write!(f, "{status} in {}ms", self.duration_ms),
-            (None, Some(error)) => f.write_str(error),
-            (None, None) => f.write_str("no reply"),
-        }
-    }
-}
 
 pub fn print(write: impl FnOnce(&mut BufWriter<StdoutLock>) -> io::Result<()>) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
@@ -47,6 +27,13 @@ pub fn one_line(text: &str) -> String {
         write_char(&mut out, c).expect("writing to memory works");
     }
     String::from_utf8(out).expect("only characters were written")
+}
+
+pub fn shorten(text: String, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text;
+    }
+    text.chars().take(max - 1).chain(['…']).collect()
 }
 
 /// Keeps line breaks and tabs. It can also print JSON without changing its
