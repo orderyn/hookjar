@@ -47,10 +47,17 @@ environment variable, separate several paths with commas.
 This answers "did I miss anything?":
 
 ```
-App       http://localhost:8080   DOWN for 4m (connection refused)
-Waiting   37   oldest 4m ago
-Failed    2    run: hookjar list --failed
+Server    running
+App       DOWN for 4m, can't reach http://localhost:8080: connection refused
+Waiting   37, the oldest came 4m ago
+Failed    2, see them with: hookjar list --failed
 ```
+
+- `App` shows how the last try went while the app can be reached, for example
+  `last try 12s ago: 200 in 38ms`.
+- `Server` says `NOT RUNNING` if no `hookjar listen` uses this database. Then nobody
+  checks the app, so `App` shows the last try too.
+- Test sends with `replay --to` don't count here.
 
 ## list
 
@@ -107,6 +114,8 @@ Body (15 bytes)
 - For a webhook that is still waiting, `State` says when the next try is, or that the app
   is down.
 - Under a failed try is the start of what the app replied. That often names the bug.
+- After a replay, the new tries have their own heading, `Tries after a replay`. Test sends
+  are under `Test, sent to` and the address.
 - JSON bodies get line breaks and indents. Nothing else in them changes.
 - `--raw` prints only the body, with its exact bytes. Use it to save the body to a file.
 - The query string is hidden unless you pass `--secrets`. So is the value of every header
@@ -126,13 +135,17 @@ hookjar replay 42
 hookjar replay --failed
 ```
 
+- The running server sends the replay, within about a second, and retries it like a new
+  webhook. If the server isn't running, the replay is saved and sent when it starts. The
+  command says so, and also if your app is down.
+- A webhook that is still being retried isn't sent twice. Its next try is moved to now.
+- `--failed` replays every event whose latest delivery failed, the oldest first, after
+  showing how many and asking. `--yes` skips the question. Many are saved in small steps, so
+  that new webhooks are still answered quickly: 100,000 take about 20 seconds.
 - `--to <url>` sends the webhook once to a different address, directly from the command,
-  and prints the result. It is meant for testing: there are no retries, and the
-  webhook's state doesn't change.
-- `--failed` replays every event whose latest delivery failed, after showing how
-  many and asking. `--yes` skips the question.
-- Without `--to`, the running server sends the replay. If it isn't running, the replay
-  is saved and sent when it starts. The command says so.
+  and prints the result. Like with `--forward`, the webhook's own path is added to the
+  address. It is meant for testing: there are no retries, and the webhook's state doesn't
+  change. The exit code is `1` if that address can't be reached or didn't accept it.
 
 Some senders put a time in the signature and expect it to be recent. When you
 replay an old webhook, your app may reject it for that reason.

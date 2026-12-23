@@ -27,6 +27,10 @@ pub enum Command {
     List(ListArgs),
     /// Show one webhook: its headers, every try, and its body.
     Show(ShowArgs),
+    /// Show whether you missed anything: the server, your app, and what is waiting or failed.
+    Status(StatusArgs),
+    /// Send a webhook again.
+    Replay(ReplayArgs),
 }
 
 #[derive(Debug, Args)]
@@ -131,6 +135,40 @@ pub struct ShowArgs {
     /// Also show passwords, tokens, cookies and the query string.
     #[arg(long)]
     pub secrets: bool,
+
+    #[command(flatten)]
+    pub db: DbArg,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[command(flatten)]
+    pub db: DbArg,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    override_usage = "hookjar replay [--to <URL>] <ID>\n       hookjar replay --failed [--yes]"
+)]
+pub struct ReplayArgs {
+    /// The number that `hookjar list` shows.
+    #[arg(
+        value_parser = clap::value_parser!(i64).range(1..),
+        required_unless_present = "failed"
+    )]
+    pub id: Option<i64>,
+
+    /// Send all webhooks again that your app never accepted.
+    #[arg(long, conflicts_with = "id")]
+    pub failed: bool,
+
+    /// Don't ask before sending all failed ones.
+    #[arg(long, requires = "failed", conflicts_with = "id")]
+    pub yes: bool,
+
+    /// Send it once to this address, as a test. The webhook's state doesn't change.
+    #[arg(long, value_name = "URL", conflicts_with = "failed")]
+    pub to: Option<Target>,
 
     #[command(flatten)]
     pub db: DbArg,

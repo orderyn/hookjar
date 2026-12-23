@@ -74,18 +74,7 @@ impl Reader {
     }
 
     pub async fn event(&self, id: i64) -> anyhow::Result<Event> {
-        self.read(move |db| {
-            db.prepare_cached("SELECT method, path, headers, body FROM events WHERE id = ?")?
-                .query_row([id], |row| {
-                    Ok(Event {
-                        method: row.get(0)?,
-                        path: row.get(1)?,
-                        headers: row.get(2)?,
-                        body: row.get(3)?,
-                    })
-                })
-        })
-        .await
+        self.read(move |db| read_event(db, id)).await
     }
 
     async fn read<T: Send + 'static>(
@@ -97,6 +86,18 @@ impl Reader {
         let read = move || query(&db.lock().unwrap_or_else(PoisonError::into_inner));
         Ok(tokio::task::spawn_blocking(read).await??)
     }
+}
+
+pub fn read_event(db: &Connection, id: i64) -> rusqlite::Result<Event> {
+    db.prepare_cached("SELECT method, path, headers, body FROM events WHERE id = ?")?
+        .query_row([id], |row| {
+            Ok(Event {
+                method: row.get(0)?,
+                path: row.get(1)?,
+                headers: row.get(2)?,
+                body: row.get(3)?,
+            })
+        })
 }
 
 fn read_due(row: &Row) -> rusqlite::Result<Due> {

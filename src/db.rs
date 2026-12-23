@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -10,6 +12,12 @@ use rusqlite::{Connection, OpenFlags};
 
 pub const SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The IDs of all webhooks whose newest delivery failed. Test sends don't count.
+/// SQLite only uses its index if the query repeats the index's own condition.
+pub const FAILED: &str = "SELECT d.event_id FROM deliveries d
+     WHERE d.state = 'failed' AND d.state <> 'pending' AND d.id =
+       (SELECT max(id) FROM deliveries WHERE event_id = d.event_id AND sent_to IS NULL)";
 
 pub fn default_path() -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("can't find your user data folder, use --db")?;
@@ -26,23 +34,49 @@ impl ServerLock {
     pub fn acquire(db: &Path) -> Result<Self> {
         create_parent(db)?;
 
-        let mut name = OsString::from(db);
-        name.push(".lock");
-        let path = PathBuf::from(name);
-
+        let path = lock_path(db);
         let file = private_file(&path)
             .with_context(|| format!("can't open the lock file {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => bail!(
-                "another hookjar is already using {}. Stop it, or choose another file with --db",
-                db.display()
-            ),
-            Err(TryLockError::Error(error)) => {
-                Err(error).with_context(|| format!("can't lock {}", path.display()))
+        let mut tries = 0;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                // `server_is_running` may hold it for a moment.
+                Err(TryLockError::WouldBlock) if tries < 10 => {
+                    tries += 1;
+                    sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => bail!(
+                    "another hookjar is already using {}. Stop it, or choose another file with --db",
+                    db.display()
+                ),
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("can't lock {}", path.display()));
+                }
             }
         }
     }
+}
+
+/// Whether a server is using this database right now.
+pub fn server_is_running(db: &Path) -> Result<bool> {
+    let path = lock_path(db);
+    let context = || format!("can't check the lock file {}", path.display());
+    let file = match File::open(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        file => file.with_context(context)?,
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error).with_context(context),
+    }
+}
+
+fn lock_path(db: &Path) -> PathBuf {
+    let mut name = OsString::from(db);
+    name.push(".lock");
+    name.into()
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -52,6 +86,18 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// For the commands that only look. It never creates or changes the database, and
 /// works while a server is running.
 pub fn open_to_read(path: &Path) -> Result<Connection> {
+    open_existing(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+}
+
+/// For commands that change something. It never creates a database, and works while
+/// a server is running.
+pub fn open_to_change(path: &Path) -> Result<Connection> {
+    let db = open_existing(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    keep_safe(&db)?;
+    Ok(db)
+}
+
+fn open_existing(path: &Path, access: OpenFlags) -> Result<Connection> {
     let context = || format!("can't open the database {}", path.display());
     if !path.try_exists().with_context(context)? {
         bail!(
@@ -60,8 +106,7 @@ pub fn open_to_read(path: &Path) -> Result<Connection> {
         );
     }
     let open = || {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(path, flags)?;
+        let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(BUSY_TIMEOUT)?;
         if is_new(&db)? {
             bail!("it is empty");
@@ -87,11 +132,7 @@ fn open_file(path: &Path) -> Result<Connection> {
     if mode != "wal" {
         bail!("SQLite can't use WAL mode here. The file must be on a local disk");
     }
-    // Sync to disk on every commit. Without this, a power cut could lose
-    // webhooks that were already answered with 200.
-    db.pragma_update(None, "synchronous", "FULL")?;
-    db.pragma_update(None, "fullfsync", true)?;
-    db.pragma_update(None, "foreign_keys", true)?;
+    keep_safe(&db)?;
 
     if is_new {
         let tx = db.transaction()?;
@@ -100,6 +141,15 @@ fn open_file(path: &Path) -> Result<Connection> {
         tx.commit()?;
     }
     Ok(db)
+}
+
+/// SQLite doesn't store these settings in the file.
+fn keep_safe(db: &Connection) -> rusqlite::Result<()> {
+    // Sync to disk on every commit. Without this, a power cut could lose
+    // webhooks that were already answered with 200.
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "fullfsync", true)?;
+    db.pragma_update(None, "foreign_keys", true)
 }
 
 /// Fails if the file isn't ours.
@@ -220,6 +270,44 @@ mod tests {
         let _server = open(&path).unwrap();
         let db = open_to_read(&path).unwrap();
         assert!(db.execute("DELETE FROM events", []).is_err());
+    }
+
+    #[test]
+    fn changing_is_safe_but_never_creates_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+        assert!(open_to_change(&path).is_err());
+        assert!(!path.exists());
+
+        drop(open(&path).unwrap());
+        let db = open_to_change(&path).unwrap();
+        assert_eq!(pragma(&db, "synchronous"), 2, "FULL");
+        assert_eq!(pragma(&db, "fullfsync"), 1);
+        assert_eq!(pragma(&db, "foreign_keys"), 1);
+        db.execute("DELETE FROM events", []).unwrap();
+    }
+
+    #[test]
+    fn knows_whether_a_server_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+        assert!(!server_is_running(&path).unwrap());
+        assert!(!lock_path(&path).exists());
+
+        let server = ServerLock::acquire(&path).unwrap();
+        assert!(server_is_running(&path).unwrap());
+        drop(server);
+        assert!(!server_is_running(&path).unwrap());
+
+        // Someone else is asking at the moment when a server starts.
+        let asking = File::open(lock_path(&path)).unwrap();
+        asking.lock_shared().unwrap();
+        let soon = std::thread::spawn(move || {
+            sleep(Duration::from_millis(50));
+            drop(asking);
+        });
+        ServerLock::acquire(&path).unwrap();
+        soon.join().unwrap();
     }
 
     #[test]

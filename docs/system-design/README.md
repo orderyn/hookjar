@@ -1,7 +1,8 @@
 # hookjar system design
 
 **Status:** being built. The first two [steps](#build-order) work: hookjar receives, saves and
-delivers webhooks. `replay`, `status` and automatic cleanup don't exist yet.
+delivers webhooks. Of the third, `replay` and `status` work, and automatic cleanup doesn't
+exist yet.
 
 hookjar sits in front of your app and receives webhooks for it. It saves each
 one to disk, replies to the sender, then delivers it to your app and retries

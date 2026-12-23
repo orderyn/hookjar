@@ -333,7 +333,8 @@ fn apply(db: &Connection, change: &Change) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn record(db: &Connection, attempt: &Attempt) -> rusqlite::Result<()> {
+/// Adds a finished try to a delivery that is still pending.
+pub fn record(db: &Connection, attempt: &Attempt) -> rusqlite::Result<()> {
     let outcome = &attempt.outcome;
     let ended_at = attempt.started_at + outcome.duration_ms;
     let (state, next_attempt_at, finished_at) = match attempt.next {

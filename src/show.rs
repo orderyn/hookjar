@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::cli::ShowArgs;
 use crate::db;
 use crate::outcome::Outcome;
-use crate::output::{self, is_json, one_line, shorten, write_json, write_text};
+use crate::output::{self, is_json, one_line, one_paragraph, write_json, write_text};
 use crate::time::{ago, now_ms, short};
 
 /// Header names that contain one of these have a secret as their value.
@@ -24,7 +24,6 @@ const SECRET: [&str; 7] = [
     "apikey",
 ];
 const HIDDEN: &str = "(hidden, use --secrets to see it)";
-const MAX_REPLY_WIDTH: usize = 200;
 
 #[derive(Debug)]
 struct Webhook {
@@ -45,6 +44,10 @@ struct Webhook {
 
 #[derive(Debug)]
 struct Try {
+    delivery_id: i64,
+    replay: bool,
+    /// The address of a test send.
+    sent_to: Option<String>,
     started_at: String,
     outcome: Outcome,
     /// The start of the app's reply.
@@ -71,10 +74,11 @@ fn load(path: &Path, id: i64) -> Result<Webhook> {
     webhook.history = tx
         .prepare(
             "SELECT strftime('%Y-%m-%d %H:%M:%S UTC', a.started_at / 1000, 'unixepoch'),
-                    a.duration_ms, a.status_code, a.error, coalesce(a.response_body, x'')
+                    a.duration_ms, a.status_code, a.error, coalesce(a.response_body, x''),
+                    d.id, d.kind = 'replay', d.sent_to
              FROM deliveries d JOIN attempts a ON a.delivery_id = d.id
              WHERE d.event_id = ?
-             ORDER BY a.id",
+             ORDER BY d.id, a.id",
         )?
         .query_map([id], |row| {
             let outcome = Outcome {
@@ -86,6 +90,9 @@ fn load(path: &Path, id: i64) -> Result<Webhook> {
                 started_at: row.get(0)?,
                 outcome,
                 reply: row.get(4)?,
+                delivery_id: row.get(5)?,
+                replay: row.get(6)?,
+                sent_to: row.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -146,9 +153,19 @@ fn write(out: &mut impl Write, webhook: &Webhook, secrets: bool, now: i64) -> io
         writeln!(out, "  {}: {value}", one_line(name))?;
     }
 
-    if !webhook.history.is_empty() {
-        writeln!(out, "\nTries")?;
-        for one in &webhook.history {
+    for delivery in webhook
+        .history
+        .chunk_by(|a, b| a.delivery_id == b.delivery_id)
+    {
+        match &delivery[0] {
+            Try {
+                sent_to: Some(address),
+                ..
+            } => writeln!(out, "\nTest, sent to {}", one_line(address))?,
+            Try { replay: true, .. } => writeln!(out, "\nTries after a replay")?,
+            _ => writeln!(out, "\nTries")?,
+        }
+        for one in delivery {
             let outcome = one_line(&one.outcome.to_string());
             writeln!(out, "  {}  {outcome}", one.started_at)?;
             let reply = one_paragraph(&one.reply);
@@ -201,13 +218,6 @@ fn state(webhook: &Webhook, now: i64) -> String {
     text
 }
 
-/// Many apps say in their reply what went wrong.
-fn one_paragraph(reply: &[u8]) -> String {
-    let text = String::from_utf8_lossy(reply);
-    let words: Vec<&str> = text.split_whitespace().collect();
-    shorten(one_line(&words.join(" ")), MAX_REPLY_WIDTH)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,12 +251,25 @@ mod tests {
         webhook.state = "delivered".into();
         webhook.tries = 2;
         webhook.app_is_down = Some("that doesn't matter anymore".into());
-        for (status, error, reply) in [
-            (None, Some("timed out\n"), &b""[..]),
-            (Some(500), None, b"<pre>\r\n  No such\x1b[2J column</pre>\n"),
-            (Some(200), None, b"ok"),
+        let test = Some("http://localhost:3000/x".to_owned());
+        for (delivery_id, replay, sent_to, status, error, reply) in [
+            (1, false, None, None, Some("timed out\n"), &b""[..]),
+            (
+                1,
+                false,
+                None,
+                Some(500),
+                None,
+                b"<pre>\r\n  No such\x1b[2J column</pre>\n",
+            ),
+            (2, true, test, Some(404), None, b"wrong page"),
+            (3, true, None, Some(503), None, b""),
+            (3, true, None, Some(200), None, b"ok"),
         ] {
             webhook.history.push(Try {
+                delivery_id,
+                replay,
+                sent_to,
                 started_at: "2026-12-23 14:54:13 UTC".into(),
                 outcome: Outcome {
                     status,
@@ -274,6 +297,13 @@ Tries
   2026-12-23 14:54:13 UTC  timed out\u000a
   2026-12-23 14:54:13 UTC  500 in 38ms
     <pre> No such\u001b[2J column</pre>
+
+Test, sent to http://localhost:3000/x
+  2026-12-23 14:54:13 UTC  404 in 38ms
+    wrong page
+
+Tries after a replay
+  2026-12-23 14:54:13 UTC  503 in 38ms
   2026-12-23 14:54:13 UTC  200 in 38ms
 
 Body (7 bytes)
@@ -302,14 +332,6 @@ Body (7 bytes)
         webhook.state = "failed".into();
         webhook.next_attempt_at = 8_000;
         assert_eq!(state(&webhook, 4_000), "failed, 20 tries");
-    }
-
-    #[test]
-    fn a_long_reply_is_cut() {
-        assert_eq!(one_paragraph(b""), "");
-        assert_eq!(one_paragraph(b" \n "), "");
-        let long = one_paragraph("é".repeat(2048).as_bytes());
-        assert_eq!(long, format!("{}…", "é".repeat(199)));
     }
 
     #[test]
