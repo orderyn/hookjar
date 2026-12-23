@@ -18,7 +18,7 @@ erDiagram
   and each replay adds another, so the history is kept.
 - **attempts**: each HTTP call to the app and its result.
 - **targets**: the app, if it cannot be reached right now, so `status` can show it.
-  Cleared when the server starts.
+  Cleared when the server starts or stops.
 - **space_check**: lets the [health check](05-cli.md#health-check) find out whether a full
   disk has room again.
 
@@ -55,7 +55,7 @@ CREATE TABLE attempts (
   started_at    INTEGER NOT NULL,
   duration_ms   INTEGER NOT NULL,
   status_code   INTEGER,                    -- empty if there was no HTTP reply
-  error         TEXT,                       -- e.g. "timed out after 30s"
+  error         TEXT,                       -- e.g. "no reply within 30s"
   response_body BLOB                        -- first 4 KiB only
 ) STRICT;
 
@@ -106,6 +106,10 @@ Syncing is the slow part, so the Writer takes everything waiting (up to 64
 webhooks) and saves it in one commit. Each sender gets its reply only after the
 commit that holds its webhook. With no other traffic a webhook is saved
 immediately, so nobody waits for a group to fill.
+
+Results of deliveries go into the same commits. If a commit fails, for example because
+the disk is nearly full, webhooks and results are saved separately. That way, a large
+webhook that doesn't fit can't hold up a small result.
 
 A quick Python test of this schema with 2 KiB bodies, on one cloud machine:
 

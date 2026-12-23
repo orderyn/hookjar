@@ -1,4 +1,4 @@
-//! Decides which request paths are safe to pass on to the app later.
+//! Rules about the paths that webhooks arrive on.
 
 use percent_encoding::percent_decode_str;
 
@@ -6,6 +6,13 @@ use percent_encoding::percent_decode_str;
 /// See docs/system-design/06-security.md.
 pub fn is_safe(path: &str) -> bool {
     path.starts_with('/') && path.split('/').all(is_safe_part)
+}
+
+/// Whether `path` is `folder` or something in it. `/a/b` is under `/a`, but `/ab`
+/// is not.
+pub fn is_under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder.trim_end_matches('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn is_safe_part(part: &str) -> bool {
@@ -56,6 +63,25 @@ mod tests {
             "",
         ] {
             assert!(!is_safe(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_folder_contains_itself_and_what_is_below() {
+        for (path, folder, expected) in [
+            ("/stripe", "/stripe", true),
+            ("/stripe/", "/stripe", true),
+            ("/stripe/refunds", "/stripe", true),
+            ("/stripe/refunds", "/stripe/", true),
+            ("/stripe", "/stripe/", true),
+            ("/stripe-test", "/stripe", false),
+            ("/a/stripe", "/stripe", false),
+            ("/Stripe", "/stripe", false),
+            ("/", "/stripe", false),
+            ("/", "/", true),
+            ("/anything", "/", true),
+        ] {
+            assert_eq!(is_under(path, folder), expected, "{path} under {folder}");
         }
     }
 }

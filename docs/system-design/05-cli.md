@@ -23,8 +23,8 @@ hookjar listen --forward http://localhost:8080/webhooks
 | `--bind <ip>` | `127.0.0.1` | Address to listen on. See [06 Security](06-security.md) before changing it |
 | `--db <file>` | user data folder | Database file |
 | `--max-attempts <n>` | `20` | Attempts before `failed` |
-| `--timeout <time>` | `30s` | How long the app has to reply |
-| `--concurrency <n>` | `10` | Deliveries at the same time |
+| `--timeout <time>` | `30s` | How long the app has to reply, up to `1h` |
+| `--concurrency <n>` | `10` | Deliveries at the same time, up to `1000` |
 | `--priority <path>` | none | Send webhooks arriving on this path first. Can be used several times |
 | `--max-body <size>` | `25MiB` | Largest webhook accepted, up to `256MiB` |
 | `--keep <time>` | `7d` | How long to keep delivered webhooks |
@@ -85,6 +85,28 @@ HTTP reply. Paths are shown without the query string, because it can contain sec
 Prints the headers, every try, and the body. The body comes last, so nothing in it can
 look like it came from hookjar.
 
+```
+Webhook   45
+Received  2026-12-23 14:54:12 UTC (1s ago)
+Request   POST /github
+State     pending, 1 try, the next in 1s
+
+Headers
+  content-type: application/json
+
+Tries
+  2026-12-23 14:54:12 UTC  500 in 38ms
+    no such column: orders.paid
+
+Body (15 bytes)
+{
+  "id": "evt_1"
+}
+```
+
+- For a webhook that is still waiting, `State` says when the next try is, or that the app
+  is down.
+- Under a failed try is the start of what the app replied. That often names the bug.
 - JSON bodies get line breaks and indents. Nothing else in them changes.
 - `--raw` prints only the body, with its exact bytes. Use it to save the body to a file.
 - The query string is hidden unless you pass `--secrets`. So is the value of every header

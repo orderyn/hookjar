@@ -61,6 +61,7 @@ sender.
 | Body over the size limit | `413` |
 | More than 100 headers, or very large ones (the limit is between 64 and 128 KiB, depending on how they arrive) | `431` |
 | Disk full, database error, or overloaded | `503` |
+| This hookjar sent it itself (see [loops](#loops)) | `508` |
 
 After a `503`, senders that retry will try again later. If a save finishes just
 after we gave up waiting for it, the webhook is stored even though the sender saw
@@ -87,23 +88,33 @@ saved: half a webhook is worse than an error the sender can see.
   `Transfer-Encoding` and `Expect`.
 - `Host` and `Content-Length` are set for the new request. The original host goes
   in `X-Forwarded-Host` if that header isn't already there.
-- `Hookjar-Event-Id` and `Hookjar-Attempt` are added. Any `Hookjar-*` headers from
-  the sender are removed first.
+- `Hookjar-Event-Id`, `Hookjar-Attempt` and `Hookjar-Instance` are added. Other
+  `Hookjar-*` headers from the sender are removed.
 
 Some senders sign the full public URL, as [Twilio does][twilio]. For those, the
 app must check the signature against the public URL, not the local one.
+
+### Loops
+
+If `--forward` leads back to hookjar by mistake, one webhook could be sent around
+forever and be saved again each time. So every hookjar picks a random ID when it starts,
+and puts it in the `Hookjar-Instance` header of everything it sends. When it receives a
+webhook with its own ID, it replies `508` and doesn't save it. Two hookjars in a row are
+fine.
 
 ## Limits
 
 | Limit | Default | Reason |
 |---|---|---|
 | Body size | 25 MiB | Protects memory and disk |
-| Bodies held in memory, total | 256 MiB | Many large requests cannot exhaust memory. With SQLite's own copies, the whole program can reach about 650 MB |
+| Bodies held in memory | 256 MiB for receiving, and as much for sending | Many large requests cannot exhaust memory. With small webhooks, hookjar needs about 15 MB. It stayed below 900 MB in our worst test: 400 clients that send 25 MiB webhooks, and an app that never reads them |
 | Open connections | 512 | More wait until one closes |
 | Time for a new connection to send its first headers | 10 s | A client that stalls can't hold a connection |
 | Time for a body to arrive | 30 s | The same |
 | Idle time of a reused connection | 150 s | Must be longer than the proxy's own limit (Caddy: 2 minutes), or hookjar could close a connection just as the proxy uses it |
 | Deliveries at the same time | 10 | An app that just restarted is not flooded |
+| Time for the app to accept a connection | 5 s | An app that needs longer is down, not slow |
+| Idle time of a connection to the app | 1 s | Apps close idle connections too, some after 2 seconds. A webhook sent at that very moment would fail |
 | Wait for a save | 5 s | Reply `503` before the sender gives up |
 
 ## Shutdown
@@ -118,7 +129,8 @@ next start.
 |---|---|
 | Async runtime | `tokio` |
 | HTTP server | `hyper`. `axum` is built on it, but its server can't time out clients that stall |
-| HTTP client | `reqwest`, with redirects and decompression turned off |
+| HTTP client | `hyper` again. It sends every address exactly as it is, while `reqwest` changed `{` to `%7B` |
+| HTTPS to the app | `rustls`, with the certificates that the system trusts |
 | Database | `rusqlite` with SQLite built in, so users install nothing |
 | CLI | `clap` |
 | Logs | `tracing` |

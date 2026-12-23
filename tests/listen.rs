@@ -4,7 +4,7 @@ mod common;
 
 use std::process::Command;
 
-use common::{Server, post};
+use common::{NO_APP, Server, post};
 
 #[test]
 fn webhooks_are_still_there_after_a_restart() {
@@ -30,7 +30,7 @@ fn a_second_server_on_the_same_file_refuses_to_start() {
     let _first = Server::start(&db);
 
     let second = Command::new(env!("CARGO_BIN_EXE_hookjar"))
-        .args(["listen", "--port", "0", "--db"])
+        .args(["listen", "--forward", NO_APP, "--port", "0", "--db"])
         .arg(&db)
         .output()
         .unwrap();
@@ -51,6 +51,8 @@ fn a_port_in_use_is_explained() {
     let second = Command::new(env!("CARGO_BIN_EXE_hookjar"))
         .args([
             "listen",
+            "--forward",
+            NO_APP,
             "--port",
             &first.address.port().to_string(),
             "--db",
@@ -71,8 +73,5 @@ fn sigterm_stops_it_cleanly() {
     let mut server = Server::start(&dir.path().join("hookjar.db"));
     assert_eq!(post(server.address, "/", b"x").unwrap(), 200);
 
-    let pid = server.process.id().to_string();
-    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
-
-    assert_eq!(server.process.wait().unwrap().code(), Some(0));
+    assert_eq!(server.stop(), Some(0));
 }

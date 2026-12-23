@@ -23,7 +23,7 @@ They need different handling.
 
 | | App unreachable | App answered badly |
 |---|---|---|
-| **Examples** | Connection refused, host not found, no connection within 5 s | Any reply that isn't 2xx, no reply within 30 s, connection dropped midway |
+| **Examples** | Connection refused, host not found, certificate not trusted, no connection within 5 s | Any reply that isn't 2xx, no reply within 30 s, connection dropped midway |
 | **Meaning** | The app is down. It never saw the webhook | Something went wrong with this webhook |
 | **Action** | Pause **all** deliveries to that app | Retry **this** webhook later |
 | **Uses up an attempt?** | No | Yes |
@@ -32,18 +32,20 @@ If an outage used up attempts, a long weekend would turn every waiting webhook
 into a failure, although nothing was wrong with any of them.
 
 A timeout or a dropped connection counts against the one webhook on purpose. If a
-single webhook crashes or hangs your app, the others must still get through.
+single webhook crashes or hangs your app, the others must still get through. For the same
+reason, a webhook that hookjar itself can't send, such as one that is damaged on disk, uses
+up attempts too.
 
 ## App unreachable: pause and probe
 
 1. The first connection failure marks the app as down. Deliveries stop.
 2. hookjar tries one waiting webhook after 1, 2, 4 and 8 seconds, then every 15.
 3. As soon as a connection works, whatever the reply, the app is up again.
-   Everything that is due goes out, oldest first, 10 at a time.
+   Everything that is due goes out, 10 at a time.
 
 There is no time limit. If the app is down for a week, its webhooks wait a week.
 
-**Behind a proxy**, such as nginx, a dead app often looks like a `502` reply, not a
+**Behind a proxy**, such as Caddy or nginx, a dead app often looks like a `502` reply, not a
 connection failure. Those webhooks follow the retry schedule below. Point
 `--forward` straight at the app where you can.
 

@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::cli::ListArgs;
 use crate::db;
-use crate::output::{self, Outcome, one_line};
+use crate::outcome::Outcome;
+use crate::output::{self, one_line, shorten};
 use crate::time::{ago, now_ms};
 
 const MAX_PATH_WIDTH: usize = 40;
@@ -25,6 +26,8 @@ struct Webhook {
     state: String,
     tries: i64,
     last_result: Option<Outcome>,
+    #[serde(skip)]
+    app_is_down: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +87,8 @@ fn query(filter: Filter) -> String {
         "SELECT e.id, e.received_at,
                 strftime('%Y-%m-%dT%H:%M:%fZ', e.received_at / 1000.0, 'unixepoch'),
                 e.method, e.path, d.state, d.attempts,
-                a.duration_ms, a.status_code, a.error
+                a.duration_ms, a.status_code, a.error,
+                EXISTS (SELECT 1 FROM targets)
          FROM events e
          JOIN deliveries d ON d.id =
            (SELECT max(id) FROM deliveries WHERE event_id = e.id AND sent_to IS NULL)
@@ -122,6 +126,7 @@ fn read(row: &Row) -> rusqlite::Result<Webhook> {
         state: row.get(5)?,
         tries: row.get(6)?,
         last_result,
+        app_is_down: row.get(10)?,
     })
 }
 
@@ -141,11 +146,12 @@ fn write_table(out: &mut impl Write, webhooks: &[Webhook], now: i64) -> io::Resu
             webhook.id.to_string(),
             ago(webhook.received_ms, now),
             webhook.method.clone(),
-            shorten(one_line(&webhook.path)),
+            shorten(one_line(&webhook.path), MAX_PATH_WIDTH),
             webhook.state.clone(),
             webhook.tries.to_string(),
             match &webhook.last_result {
                 Some(outcome) => one_line(&outcome.to_string()),
+                None if webhook.app_is_down => "app is down".into(),
                 None => "-".into(),
             },
         ]
@@ -165,13 +171,6 @@ fn write_table(out: &mut impl Write, webhooks: &[Webhook], now: i64) -> io::Resu
         writeln!(out, "{last}")?;
     }
     Ok(())
-}
-
-fn shorten(text: String) -> String {
-    if text.chars().count() <= MAX_PATH_WIDTH {
-        return text;
-    }
-    text.chars().take(MAX_PATH_WIDTH - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
@@ -253,6 +252,28 @@ mod tests {
             " ".repeat(33),
         );
         assert_eq!(String::from_utf8(out).unwrap(), expected);
+    }
+
+    #[test]
+    fn an_app_that_is_down_is_why_a_new_webhook_waits() {
+        let (_dir, db) = example();
+        db.execute("INSERT INTO targets VALUES ('http://a', 1, 'refused')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO attempts (delivery_id, started_at, duration_ms, status_code)
+             VALUES (4, 0, 5, 500)",
+            [],
+        )
+        .unwrap();
+
+        let mut out = Vec::new();
+        write_table(&mut out, &load(&db, Filter::Pending, 20).unwrap(), 0).unwrap();
+        let table = String::from_utf8(out).unwrap();
+        let ends: Vec<&str> = table
+            .lines()
+            .map(|line| line.rsplit("  ").next().unwrap())
+            .collect();
+        assert_eq!(ends, ["LAST RESULT", "app is down", "500 in 5ms"]);
     }
 
     #[test]

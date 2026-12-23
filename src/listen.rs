@@ -1,35 +1,81 @@
 //! `hookjar listen`: puts the parts together and runs them.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, anyhow};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::sync::watch;
 
 use crate::cli::ListenArgs;
 use crate::db::{self, ServerLock};
-use crate::receiver::{self, Limits};
+use crate::dispatcher::{self, Dispatcher};
+use crate::forwarder::Forwarder;
+use crate::reader::Reader;
+use crate::receiver;
 use crate::writer::Writer;
 
+/// An app that takes longer to accept a connection is down, not slow.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub fn run(args: ListenArgs) -> Result<()> {
+    return_large_memory();
     let path = args.db.path()?;
     let _lock = ServerLock::acquire(&path)?;
+    let instance = format!("{:016x}", fastrand::u64(..));
+    let target = args.forward.clone();
+    let forwarder = Forwarder::new(args.forward, &instance, CONNECT_TIMEOUT, args.timeout)?;
+
     let (writer, writer_thread) = Writer::start(db::open(&path)?);
+    let dispatcher = Dispatcher::new(
+        Reader::new(db::open_to_read(&path)?),
+        writer.clone(),
+        forwarder,
+        dispatcher::Settings::new(args.concurrency.into(), args.max_attempts),
+    );
+    let settings = receiver::Settings::new(args.priority, instance, args.max_body);
 
     let runtime = Runtime::new().context("can't start")?;
     let result = runtime.block_on(async {
         let listener = TcpListener::bind((args.bind, args.port))
             .await
             .with_context(|| format!("can't listen on {}:{}", args.bind, args.port))?;
-        let stop = stop_signal()?;
+        let signal = stop_signal()?;
 
         tracing::info!("saving webhooks in {}", path.display());
-        tracing::warn!("webhooks are only saved for now. Delivery isn't built yet");
+        tracing::info!("delivering them to {target}");
+        if !target.has_path() {
+            tracing::warn!(
+                "--forward has no path, so strangers can reach every page of your app. \
+                 Better use one, such as {target}webhooks"
+            );
+        }
         tracing::info!("listening on http://{}", listener.local_addr()?);
 
-        receiver::serve(listener, writer, Limits::new(args.max_body), stop).await
+        // Receiving and sending stop together.
+        let (stop, stopped) = watch::channel(false);
+        let stopped = || {
+            let mut stopped = stopped.clone();
+            async move { _ = stopped.wait_for(|&stopped| stopped).await }
+        };
+        tokio::try_join!(
+            async {
+                signal.await;
+                stop.send_replace(true);
+                Ok(())
+            },
+            async {
+                dispatcher.run(stopped()).await;
+                Ok(())
+            },
+            receiver::serve(listener, writer, settings, stopped()),
+        )?;
+        Ok(())
     });
 
-    // Ends leftover requests, so the writer can finish what it has and stop.
-    drop(runtime);
+    // Ends what is left, so that the writer can finish and stop. The time limit
+    // is for looking up the app's name, which can't be interrupted.
+    runtime.shutdown_timeout(Duration::from_secs(1));
     writer_thread
         .join()
         .map_err(|_| anyhow!("the database writer crashed"))?;
@@ -38,6 +84,20 @@ pub fn run(args: ListenArgs) -> Result<()> {
     }
     result
 }
+
+/// Gives the memory of large webhooks back to the system as soon as they are done.
+/// Without this, glibc keeps much of it in case it is needed again. In a flood of
+/// 25 MiB webhooks, hookjar took three times as much.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn return_large_memory() {
+    const MIB: libc::c_int = 1024 * 1024;
+    // SAFETY: this only changes a setting, and no other thread is running yet.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, MIB) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn return_large_memory() {}
 
 /// Ready to use when this returns, so a signal right after start isn't missed.
 #[cfg(unix)]

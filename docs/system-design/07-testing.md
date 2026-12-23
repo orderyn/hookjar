@@ -19,16 +19,14 @@ Duplicates are allowed and counted.
 | hookjar dies while receiving | `kill -9` during steady traffic, many rounds |
 | hookjar dies while delivering | `kill -9` while the app is slow to reply |
 | App dies and returns | Stop it, send webhooks, start it. All arrive, and no attempts were used up |
-| Disk full | Small test disk. Senders get `503`, and the app isn't sent the same webhook repeatedly |
+| Disk full | The database may not grow. Senders get `503`, and the app isn't sent the same webhook repeatedly |
 
-**Receiving is covered** by `tests/crash.rs`: eight senders post as fast as they can while
-hookjar is killed again and again. It runs 10 rounds by default. For a longer run:
+The first two are in `tests/crash.rs`: eight senders post as fast as they can while hookjar
+is killed again and again. Each runs 10 rounds by default. For a longer run:
 
 ```bash
 HOOKJAR_CRASH_ROUNDS=60 cargo test --test crash -- --nocapture
 ```
-
-The delivery tests in the table come with the delivery code.
 
 **What this cannot prove:** `kill -9` stops the program, not the machine. Surviving
 a power cut depends on `synchronous = FULL` and on the disk being honest about
@@ -43,17 +41,22 @@ These run against a test app that can be told how to reply.
 - **Retry:** 500, 404, redirect, timeout and dropped connection each use an attempt
 - **Pause:** a refused connection uses no attempt, and one bad webhook doesn't block
   the others
-- **Give up:** the last attempt leads to `failed`, and replay works afterwards
+- **Give up:** the last attempt leads to `failed`
 - **Paths:** each URL example in [02](02-architecture.md) and each attack in
   [06](06-security.md)
 - **Broken upload:** a body that ends early is not saved and gets no `200`
 - **Slots:** never more than the limit, a free slot is refilled at once, and no webhook
   is sent twice at the same time
 - **Priority:** an important webhook gets the next free slot, and normal ones still move
-- **Cleanup:** never deletes a pending webhook
+- **Loops:** forwarding to itself, or to another hookjar that forwards back, ends with
+  one `508`
 - **Locking:** a second server on the same file refuses to start
 
-Tests use a fake clock for retries, so nine hours of retries take milliseconds.
+Tests wait milliseconds where the real schedule waits seconds or hours. That schedule is
+checked too, but without waiting for it.
+
+Still to come, together with those features: replay works after `failed`, and cleanup
+never deletes a pending webhook.
 
 ## Works with a real framework
 
@@ -78,5 +81,5 @@ numbers:
 
 ## On every push
 
-Formatting (`cargo fmt`), lints (`clippy`), all tests, and a short crash test. The
-long crash test runs nightly.
+Formatting (`cargo fmt`), lints (`clippy`), and all tests, including the short crash
+tests. The long ones are run by hand for now.
