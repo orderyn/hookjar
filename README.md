@@ -4,8 +4,8 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Early version.** Receiving, saving and delivering webhooks works. Sending one again by
-> hand and deleting old ones don't exist yet, and there is no release.
+> **Early version.** Receiving, saving, delivering and replaying webhooks works. Deleting
+> old ones doesn't exist yet, so the database only grows, and there is no release.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
@@ -37,6 +37,18 @@ cargo run -- show 1 --db try.db
 
 If your app is running, it got `POST /webhooks/stripe`. If it isn't, `list` says `app is
 down`. Start it, and the webhook arrives within 15 seconds.
+
+Send it again, for example after you fixed a bug in your app:
+
+```bash
+cargo run -- replay 1 --db try.db
+```
+
+Check whether you missed anything:
+
+```bash
+cargo run -- status --db try.db
+```
 
 `hookjar --help` shows all commands, and `hookjar listen --help` the options of one.
 

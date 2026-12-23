@@ -10,19 +10,19 @@ use tokio::sync::watch;
 use crate::cli::ListenArgs;
 use crate::db::{self, ServerLock};
 use crate::dispatcher::{self, Dispatcher};
-use crate::forwarder::Forwarder;
+use crate::forwarder::{self, Forwarder};
 use crate::reader::Reader;
 use crate::receiver;
 use crate::writer::Writer;
 
 /// An app that takes longer to accept a connection is down, not slow.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn run(args: ListenArgs) -> Result<()> {
     return_large_memory();
     let path = args.db.path()?;
     let _lock = ServerLock::acquire(&path)?;
-    let instance = format!("{:016x}", fastrand::u64(..));
+    let instance = forwarder::new_instance();
     let target = args.forward.clone();
     let forwarder = Forwarder::new(args.forward, &instance, CONNECT_TIMEOUT, args.timeout)?;
 

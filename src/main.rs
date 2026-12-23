@@ -9,7 +9,9 @@ mod output;
 mod path;
 mod reader;
 mod receiver;
+mod replay;
 mod show;
+mod status;
 mod target;
 mod time;
 mod writer;
@@ -34,6 +36,8 @@ fn main() -> ExitCode {
         Command::Listen(args) => listen::run(args),
         Command::List(args) => list::run(args),
         Command::Show(args) => show::run(args),
+        Command::Status(args) => status::run(args),
+        Command::Replay(args) => replay::run(args),
     };
 
     match result {

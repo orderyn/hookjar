@@ -70,18 +70,13 @@ pub fn run(args: ListArgs) -> Result<()> {
 
 /// An event's state is the state of its newest delivery, without test sends.
 fn query(filter: Filter) -> String {
-    // Finds the few that match through an index instead of checking every
-    // webhook. SQLite only uses these indexes if the query repeats their WHERE.
+    // Finds the few that match through an index instead of checking every webhook.
     let only = match filter {
-        Filter::All => "",
-        Filter::Failed => {
-            "WHERE d.state = 'failed' AND e.id IN
-               (SELECT event_id FROM deliveries WHERE state = 'failed' AND state <> 'pending')"
-        }
-        Filter::Pending => {
-            "WHERE d.state = 'pending' AND e.id IN
+        Filter::All => String::new(),
+        Filter::Failed => format!("WHERE e.id IN ({})", db::FAILED),
+        Filter::Pending => "WHERE d.state = 'pending' AND e.id IN
                (SELECT event_id FROM deliveries WHERE state = 'pending')"
-        }
+            .into(),
     };
     format!(
         "SELECT e.id, e.received_at,

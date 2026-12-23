@@ -10,6 +10,7 @@ use serde::de::IgnoredAny;
 
 /// Deeper JSON isn't indented further, or a small body could print gigabytes.
 const MAX_INDENT: usize = 32;
+const MAX_REPLY_WIDTH: usize = 200;
 
 pub fn print(write: impl FnOnce(&mut BufWriter<StdoutLock>) -> io::Result<()>) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
@@ -34,6 +35,13 @@ pub fn shorten(text: String, max: usize) -> String {
         return text;
     }
     text.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// The start of what an app replied, on one line. Many apps say there what went wrong.
+pub fn one_paragraph(reply: &[u8]) -> String {
+    let text = String::from_utf8_lossy(reply);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    shorten(one_line(&words.join(" ")), MAX_REPLY_WIDTH)
 }
 
 /// Keeps line breaks and tabs. It can also print JSON without changing its
@@ -146,6 +154,14 @@ mod tests {
         assert_eq!(one_line("a\nb\tc"), r"a\u000ab\u0009c");
         assert_eq!(text("a\r\nb\tc\n"), "a\nb\tc\n");
         assert_eq!(text("Xin chào 👋 עברית"), "Xin chào 👋 עברית");
+    }
+
+    #[test]
+    fn a_long_reply_is_cut() {
+        assert_eq!(one_paragraph(b""), "");
+        assert_eq!(one_paragraph(b" \n "), "");
+        let long = one_paragraph("é".repeat(2048).as_bytes());
+        assert_eq!(long, format!("{}…", "é".repeat(199)));
     }
 
     #[test]

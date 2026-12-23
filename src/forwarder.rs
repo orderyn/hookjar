@@ -48,6 +48,10 @@ const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host")
 /// comes back.
 pub const INSTANCE: HeaderName = HeaderName::from_static("hookjar-instance");
 
+pub fn new_instance() -> String {
+    format!("{:016x}", fastrand::u64(..))
+}
+
 /// There was no connection, so the app never saw the webhook.
 #[derive(Debug)]
 pub struct Unreachable(pub String);

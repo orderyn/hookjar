@@ -51,12 +51,13 @@ These run against a test app that can be told how to reply.
 - **Loops:** forwarding to itself, or to another hookjar that forwards back, ends with
   one `508`
 - **Locking:** a second server on the same file refuses to start
+- **Replay:** a failed webhook arrives after the app is fixed, one that is still being
+  retried isn't sent twice, and a test send never changes a webhook's state
 
 Tests wait milliseconds where the real schedule waits seconds or hours. That schedule is
 checked too, but without waiting for it.
 
-Still to come, together with those features: replay works after `failed`, and cleanup
-never deletes a pending webhook.
+Still to come, together with that feature: cleanup never deletes a pending webhook.
 
 ## Works with a real framework
 
