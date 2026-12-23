@@ -31,7 +31,7 @@ fn crash(db: &Path, forward: &str) -> HashSet<u64> {
         let address = server.address;
         let (results, received) = mpsc::channel();
 
-        std::thread::scope(|scope| {
+        let first = std::thread::scope(|scope| {
             for _ in 0..SENDERS {
                 let (next, results) = (&next, results.clone());
                 scope.spawn(move || {
@@ -47,13 +47,16 @@ fn crash(db: &Path, forward: &str) -> HashSet<u64> {
                 });
             }
             drop(results);
+            // On a slow disk, this can take longer than the wait below.
+            let first = received.recv().unwrap();
             // A different moment each round.
             std::thread::sleep(Duration::from_millis(60 + round * 37 % 150));
             server.kill();
+            first
         });
 
         let before = confirmed.len();
-        for (n, status) in received {
+        for (n, status) in std::iter::once(first).chain(received) {
             match status {
                 Ok(200) => _ = confirmed.insert(n),
                 Ok(status) => panic!("webhook {n} got {status}"),
