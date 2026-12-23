@@ -1,0 +1,66 @@
+# 07 Testing
+
+The promise is "we never lose a webhook we accepted". Most of the testing effort
+goes there.
+
+## Crash tests
+
+A test sender posts numbered webhooks and writes down every ID that got a `200`. A
+test app writes down every ID it receives. We kill processes at random moments and
+restart them. At the end:
+
+> Every ID that got a `200` was received by the app, or is stored as `pending` or
+> `failed`.
+
+Duplicates are allowed and counted.
+
+| Test | How |
+|---|---|
+| hookjar dies while receiving | `kill -9` during steady traffic, many rounds |
+| hookjar dies while delivering | `kill -9` while the app is slow to reply |
+| App dies and returns | Stop it, send webhooks, start it. All arrive, and no attempts were used up |
+| Disk full | Small test disk. Senders get `503`, and the app isn't sent the same webhook repeatedly |
+
+An early check of the storage design has passed: a Python writer using this schema
+was killed with `kill -9` 25 times, and all 47,225 saves it had confirmed were still
+there. It must be repeated against the real program.
+
+**What this cannot prove:** `kill -9` stops the program, not the machine. Surviving
+a power cut depends on `synchronous = FULL` and on the disk being honest about
+syncing. We check that the setting is on, and say this plainly in the user guide.
+
+## Behaviour tests
+
+These run against a test app that can be told how to reply.
+
+- **Unchanged request:** binary bodies, empty bodies, repeated headers, compressed
+  bodies and odd query strings arrive as sent
+- **Retry:** 500, 404, redirect, timeout and dropped connection each use an attempt
+- **Pause:** a refused connection uses no attempt, and one bad webhook doesn't block
+  the others
+- **Give up:** the last attempt leads to `failed`, and replay works afterwards
+- **Paths:** each URL example in [02](02-architecture.md) and each attack in
+  [06](06-security.md)
+- **Cleanup:** never deletes a pending webhook
+- **Locking:** a second server on the same file refuses to start
+
+Tests use a fake clock for retries, so nine hours of retries take milliseconds.
+
+## Works with a real framework
+
+One example app in Spring Boot and one in Node, each checking a signature and
+skipping duplicates. They are tests and documentation at the same time.
+
+## Benchmark
+
+Measure on a normal laptop or server disk, and publish the machine details with the
+numbers:
+
+- time to reply at 100 webhooks per second (50%, 99%, slowest)
+- most webhooks per second before replies slow down
+- time to deliver 10,000 waiting webhooks after the app returns
+
+## On every push
+
+Formatting (`cargo fmt`), lints (`clippy`), all tests, and a short crash test. The
+long crash test runs nightly.

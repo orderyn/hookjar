@@ -1,0 +1,120 @@
+# 02 Architecture
+
+hookjar is one process. The CLI commands are the same binary, reading and
+writing the same SQLite file.
+
+```mermaid
+flowchart TB
+    Sender -->|HTTP| Receiver
+    subgraph listen["hookjar listen"]
+        Receiver --> Writer
+        Dispatcher --> Forwarder
+        Forwarder -->|result| Writer
+        Cleaner --> Writer
+    end
+    Writer --> DB[(SQLite file)]
+    DB -->|due deliveries| Dispatcher
+    Forwarder -->|HTTP| App[Your app]
+    CLI["hookjar list, show,<br/>status, replay"] <--> DB
+```
+
+| Part | Job |
+|---|---|
+| **Receiver** | Accepts the HTTP request, checks size and path, hands it to the Writer, and replies only after the save finishes |
+| **Writer** | The only part of the server that writes to the database. Groups waiting writes into one commit |
+| **Dispatcher** | Finds deliveries that are due and starts them, up to a limit. Tracks whether the app is reachable |
+| **Forwarder** | Sends one webhook to the app and reports the result |
+| **Cleaner** | Deletes old finished webhooks |
+| **CLI** | Shows stored webhooks and adds replays |
+
+## Normal path
+
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant R as Receiver
+    participant W as Writer
+    participant F as Dispatcher and Forwarder
+    participant A as Your app
+    S->>R: POST /stripe
+    R->>W: save event and delivery
+    W->>W: commit and sync to disk
+    W-->>R: saved, id 42
+    R-->>S: 200 OK
+    W-->>F: new work
+    F->>A: POST /webhooks/stripe
+    A-->>F: 200 OK
+    F->>W: mark delivered
+```
+
+The reply never waits for your app, so a slow app cannot cause a timeout at the
+sender.
+
+## Replies to the sender
+
+| Situation | Reply |
+|---|---|
+| Saved to disk | `200`, empty body |
+| Unsafe path (see [06 Security](06-security.md)) | `400` |
+| Method other than `POST`, `PUT` or `PATCH` | `405` |
+| Request body arrives too slowly | `408` |
+| Body over the size limit | `413` |
+| Disk full, database error, or overloaded | `503` |
+
+After a `503`, senders that retry will try again later. If a save finishes just
+after we gave up waiting for it, the webhook is stored even though the sender saw
+`503`. The result can be a duplicate, never a loss.
+
+## What the app receives
+
+**URL.** The incoming path is added to the `--forward` address. A lone `/` adds
+nothing.
+
+| `--forward` | Sender calls | App receives |
+|---|---|---|
+| `http://localhost:8080/webhooks` | `/stripe?a=1` | `/webhooks/stripe?a=1` |
+| `http://localhost:8080/webhooks` | `/` | `/webhooks` |
+| `http://localhost:8080` | `/hooks/github` | `/hooks/github` |
+
+**Body.** The exact bytes, never parsed or decompressed, so signature checks
+still work.
+
+**Headers.** All of the sender's headers, except:
+
+- Headers that only concern one connection are dropped, such as `Connection`,
+  `Transfer-Encoding` and `Expect`.
+- `Host` and `Content-Length` are set for the new request. The original host goes
+  in `X-Forwarded-Host` if that header isn't already there.
+- `Hookjar-Event-Id` and `Hookjar-Attempt` are added. Any `Hookjar-*` headers from
+  the sender are removed first.
+
+Some senders sign the full public URL, as [Twilio does][twilio]. For those, the
+app must check the signature against the public URL, not the local one.
+
+## Limits
+
+| Limit | Default | Reason |
+|---|---|---|
+| Body size | 25 MiB | Protects memory and disk |
+| Bodies held in memory, total | 256 MiB | Many large requests cannot exhaust memory |
+| Deliveries at the same time | 10 | An app that just restarted is not flooded |
+| Wait for a save | 5 s | Reply `503` before the sender gives up |
+
+## Shutdown
+
+On Ctrl+C or `SIGTERM`, hookjar stops accepting requests, gives running deliveries
+up to 10 seconds, then exits. Unfinished ones stay `pending` and continue at the
+next start.
+
+## Libraries
+
+| Need | Choice |
+|---|---|
+| Async runtime | `tokio` |
+| HTTP server | `axum` |
+| HTTP client | `reqwest`, with redirects and decompression turned off |
+| Database | `rusqlite` with SQLite built in, so users install nothing |
+| CLI | `clap` |
+| Logs | `tracing` |
+
+[twilio]: https://www.twilio.com/docs/usage/webhooks/webhooks-security
