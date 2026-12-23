@@ -89,7 +89,7 @@ hookjar listen --bind 10.0.0.1 --forward http://10.0.0.3:8080/webhooks
 | `fail_duration` | **Needed.** After a failed connection, skips that hookjar for 10 seconds, so the next try goes to the other one |
 | `dial_timeout` | Gives up on a server that doesn't answer at all after 1 second |
 
-We tested this with Caddy 2.11.9 and stand-in servers:
+We tested this with Caddy 2.11.9 and two hookjars:
 
 | The first hookjar... | First webhook afterwards | Later ones |
 |---|---|---|

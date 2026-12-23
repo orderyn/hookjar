@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -85,9 +85,8 @@ pub struct Dispatcher {
     /// their result isn't saved yet.
     sending: HashMap<task::Id, Sending>,
     tasks: JoinSet<Result<(), Unreachable>>,
-    /// Announces that a probe has a connection.
-    connected: mpsc::UnboundedSender<u64>,
-    connections: mpsc::UnboundedReceiver<u64>,
+    /// Tells that a probe has a connection.
+    connected: Arc<Notify>,
 }
 
 enum App {
@@ -118,7 +117,6 @@ struct Courier {
 
 impl Dispatcher {
     pub fn new(reader: Reader, writer: Writer, forwarder: Forwarder, settings: Settings) -> Self {
-        let (connected, connections) = mpsc::unbounded_channel();
         Self {
             courier: Arc::new(Courier {
                 reader,
@@ -133,8 +131,7 @@ impl Dispatcher {
             app_saved: false,
             sending: HashMap::new(),
             tasks: JoinSet::new(),
-            connected,
-            connections,
+            connected: Arc::default(),
         }
     }
 
@@ -149,7 +146,7 @@ impl Dispatcher {
             tokio::select! {
                 biased;
                 () = &mut stop => break,
-                Some(epoch) = self.connections.recv() => self.connected(epoch),
+                () = self.connected.notified() => self.reachable(),
                 Some(result) = self.tasks.join_next_with_id() => self.finished(result),
                 () = self.courier.writer.webhook_saved() => {}
                 () = sleep(wait) => {}
@@ -243,7 +240,6 @@ impl Dispatcher {
     }
 
     fn start(&mut self, due: Due) {
-        let epoch = self.epoch;
         let probe = matches!(self.app, App::Down { .. });
         let connected = self.connected.clone();
         let courier = self.courier.clone();
@@ -252,12 +248,13 @@ impl Dispatcher {
             async move {
                 let connected = || {
                     if probe {
-                        let _ = connected.send(epoch);
+                        connected.notify_one();
                     }
                 };
                 courier.deliver(&due, connected).await
             }
         });
+        let epoch = self.epoch;
         self.sending.insert(task.id(), Sending { due, epoch });
     }
 
@@ -291,14 +288,10 @@ impl Dispatcher {
         }
     }
 
-    fn connected(&mut self, epoch: u64) {
-        if let App::Down { since, .. } = self.app
-            && epoch == self.epoch
-        {
-            let time =
-                Duration::from_millis(now_ms().saturating_sub(since).try_into().unwrap_or(0));
+    fn reachable(&mut self) {
+        if let App::Down { since, .. } = self.app {
             let origin = self.courier.forwarder.target().origin();
-            tracing::info!("{origin} is back after {}", short(time));
+            tracing::info!("{origin} is back after {}", short(now_ms() - since));
             self.app = App::Up;
             self.epoch += 1;
             self.app_saved = false;
@@ -386,12 +379,10 @@ impl Courier {
             tracing::error!("gave up on #{id} after {tries} tries: {outcome}");
             Next::Failed
         } else {
-            // Webhooks that failed together shouldn't all come back together.
-            let wait = self.settings.retry.after(tries);
-            let wait = wait.mul_f64(0.8 + 0.4 * fastrand::f64());
-            let about = short(wait + Duration::from_millis(500));
+            let wait = vary(self.settings.retry.after(tries)).as_millis() as i64;
+            let about = short(wait + 500);
             tracing::warn!("try {tries} of {max} for #{id}: {outcome}. Trying again in {about}");
-            Next::RetryAt(now_ms() + wait.as_millis() as i64)
+            Next::RetryAt(now_ms() + wait)
         };
 
         let attempt = Attempt {
@@ -409,10 +400,17 @@ impl Courier {
     }
 }
 
+/// Changes a wait by up to 20%, so that webhooks that failed together don't all
+/// come back together.
+fn vary(wait: Duration) -> Duration {
+    wait.mul_f64(0.8 + 0.4 * fastrand::f64())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use bytes::Bytes;
     use http_body_util::Empty;
@@ -455,7 +453,6 @@ mod tests {
         address: String,
         /// The event and the attempt of each request.
         seen: Arc<Mutex<Vec<(i64, u32)>>>,
-        task: JoinHandle<()>,
     }
 
     impl TestApp {
@@ -470,11 +467,9 @@ mod tests {
             let listener = TcpListener::bind(address).await.unwrap();
             let address = listener.local_addr().unwrap().to_string();
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let task = tokio::spawn({
+            tokio::spawn({
                 let seen = seen.clone();
                 async move {
-                    // All connections end together with this task.
-                    let mut connections = JoinSet::new();
                     loop {
                         let (stream, _) = listener.accept().await.unwrap();
                         let (seen, reply) = (seen.clone(), reply.clone());
@@ -494,18 +489,14 @@ mod tests {
                                 Ok::<_, &str>(response)
                             }
                         });
-                        connections.spawn(
+                        tokio::spawn(
                             hyper::server::conn::http1::Builder::new()
                                 .serve_connection(TokioIo::new(stream), service),
                         );
                     }
                 }
             });
-            Self {
-                address,
-                seen,
-                task,
-            }
+            Self { address, seen }
         }
 
         async fn always(status: u16) -> Self {
@@ -515,12 +506,6 @@ mod tests {
         fn seen(&self) -> Vec<(i64, u32)> {
             self.seen.lock().unwrap().clone()
         }
-
-        async fn stop(self) -> String {
-            self.task.abort();
-            let _ = self.task.await;
-            self.address
-        }
     }
 
     /// The sending half of hookjar with its own database.
@@ -528,6 +513,8 @@ mod tests {
         dir: tempfile::TempDir,
         writer: Writer,
         db: Connection,
+        /// How long the app has to reply.
+        timeout: Duration,
         stop: Option<oneshot::Sender<()>>,
         running: Option<JoinHandle<()>>,
     }
@@ -541,6 +528,7 @@ mod tests {
                 db: Connection::open(&path).unwrap(),
                 dir,
                 writer,
+                timeout: Duration::from_secs(60),
                 stop: None,
                 running: None,
             }
@@ -552,7 +540,7 @@ mod tests {
 
         fn dispatcher(&self, app: &str, settings: Settings) -> Dispatcher {
             let target = format!("http://{app}").parse().unwrap();
-            let forwarder = Forwarder::new(target, "me", 300 * MS, 300 * MS).unwrap();
+            let forwarder = Forwarder::new(target, "me", 300 * MS, self.timeout).unwrap();
             let reader = Reader::new(db::open_to_read(&self.path()).unwrap());
             Dispatcher::new(reader, self.writer.clone(), forwarder, settings)
         }
@@ -617,6 +605,19 @@ mod tests {
         }
     }
 
+    /// An address where nothing listens yet. Picking any free port could give one that
+    /// another test gets in the meantime. The system never gives out these low ones.
+    fn free_address() -> String {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let n = std::process::id() * 10 + NEXT.fetch_add(1, Ordering::Relaxed);
+            let address = format!("127.0.0.1:{}", 25_000 + n % 5_000);
+            if std::net::TcpListener::bind(&address).is_ok() {
+                return address;
+            }
+        }
+    }
+
     fn all(count: usize, state: &str) -> String {
         vec![state; count].join(", ")
     }
@@ -654,6 +655,7 @@ mod tests {
         })
         .await;
         let mut jar = Jar::new();
+        jar.timeout = 300 * MS;
         jar.start(&app.address, settings());
         jar.receive(false).await;
 
@@ -693,7 +695,7 @@ mod tests {
 
     #[tokio::test]
     async fn while_the_app_is_down_webhooks_wait_without_using_a_try() {
-        let address = TestApp::always(200).await.stop().await;
+        let address = free_address();
         let mut jar = Jar::new();
         jar.start(&address, settings());
         for _ in 0..30 {
@@ -714,12 +716,19 @@ mod tests {
 
     #[tokio::test]
     async fn one_webhook_at_a_time_checks_whether_the_app_is_back() {
-        let address = TestApp::always(200).await.stop().await;
+        let address = free_address();
         let jar = Jar::new();
         for _ in 0..5 {
             jar.receive(false).await;
         }
-        let mut dispatcher = jar.dispatcher(&address, settings());
+        let settings = Settings {
+            probe: Backoff {
+                first: 200 * MS,
+                max: 300 * MS,
+            },
+            ..settings()
+        };
+        let mut dispatcher = jar.dispatcher(&address, settings);
 
         // Up: all of them are tried.
         dispatcher.send_waiting().await;
@@ -737,7 +746,7 @@ mod tests {
             // Too early.
             let wait = dispatcher.send_waiting().await;
             assert_eq!(dispatcher.sending.len(), 0);
-            assert!(wait <= 80 * MS, "{wait:?}");
+            assert!(wait <= 300 * MS, "{wait:?}");
             sleep(wait).await;
 
             for _ in 0..2 {
@@ -824,11 +833,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_webhook_holds_up_only_its_own_slot() {
-        let app = TestApp::start("127.0.0.1:0", |id, _| async move {
-            if id == 1 {
-                sleep(250 * MS).await;
+        let others_are_done = Arc::new(Notify::new());
+        let app = TestApp::start("127.0.0.1:0", {
+            let others_are_done = others_are_done.clone();
+            move |id, _| {
+                let others_are_done = others_are_done.clone();
+                async move {
+                    if id == 1 {
+                        others_are_done.notified().await;
+                    }
+                    Some(200)
+                }
             }
-            Some(200)
         })
         .await;
         let mut jar = Jar::new();
@@ -842,6 +858,7 @@ mod tests {
         }
         let others = all(19, "delivered 1");
         jar.wait_for(&format!("pending 0, {others}")).await;
+        others_are_done.notify_one();
         jar.wait_for(&format!("delivered 1, {others}")).await;
     }
 
@@ -952,14 +969,22 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_waits_for_running_sends_but_not_forever() {
-        let app = TestApp::start("127.0.0.1:0", |id, _| async move {
-            sleep(if id == 1 { 100 * MS } else { 280 * MS }).await;
-            Some(200)
+        let hangs = Arc::new(AtomicBool::new(true));
+        let app = TestApp::start("127.0.0.1:0", {
+            let hangs = hangs.clone();
+            move |id, _| {
+                let forever = id == 2 && hangs.load(Ordering::Relaxed);
+                async move {
+                    sleep(if forever { 60_000 * MS } else { 100 * MS }).await;
+                    Some(200)
+                }
+            }
         })
         .await;
         let mut jar = Jar::new();
         let settings = Settings {
             concurrency: 2,
+            shutdown: 1000 * MS,
             ..settings()
         };
         for _ in 0..3 {
@@ -970,19 +995,20 @@ mod tests {
 
         let started = Instant::now();
         jar.stop().await;
-        assert!(started.elapsed() < 270 * MS, "{:?}", started.elapsed());
+        assert!(started.elapsed() < 5000 * MS, "{:?}", started.elapsed());
         assert_eq!(jar.states(), "delivered 1, pending 0, pending 0");
         // The third one never started.
         assert_eq!(app.seen().len(), 2);
 
         // The next run continues with what was left.
+        hangs.store(false, Ordering::Relaxed);
         jar.start(&app.address, settings);
         jar.wait_for(&all(3, "delivered 1")).await;
     }
 
     #[tokio::test]
     async fn a_clean_stop_forgets_that_the_app_was_down() {
-        let address = TestApp::always(200).await.stop().await;
+        let address = free_address();
         let mut jar = Jar::new();
         for _ in 0..2 {
             jar.start(&address, settings());
@@ -1052,7 +1078,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_damaged_webhook_fails_without_stopping_the_probes() {
-        let address = TestApp::always(200).await.stop().await;
+        let address = free_address();
         let mut jar = Jar::new();
         let settings = Settings {
             max_attempts: 3,
@@ -1070,7 +1096,11 @@ mod tests {
                  INSERT INTO deliveries (event_id, kind, next_attempt_at) VALUES (2, 'auto', 0)",
             )
             .unwrap();
-        jar.wait_for("pending 0, pending 1").await;
+        wait_until(
+            || jar.states(),
+            |states| states.starts_with("pending 0, ") && !states.ends_with("pending 0"),
+        )
+        .await;
 
         let _app = TestApp::start(&address, |_, _| async { Some(200) }).await;
         jar.wait_for("delivered 1, failed 3").await;
@@ -1100,6 +1130,17 @@ mod tests {
         jar.wait_for("delivered 2").await;
         assert_eq!(jar.results(), "hookjar crashed while sending it, 200");
         assert_eq!(app.seen(), [(1, 2)]);
+    }
+
+    #[test]
+    fn waits_vary_by_up_to_20_percent() {
+        let waits: Vec<f64> = (0..10_000)
+            .map(|_| vary(Duration::from_secs(1)).as_secs_f64())
+            .collect();
+        let shortest = waits.iter().copied().fold(f64::MAX, f64::min);
+        let longest = waits.iter().copied().fold(f64::MIN, f64::max);
+        assert!((0.8..0.81).contains(&shortest), "{shortest}");
+        assert!((1.19..=1.2).contains(&longest), "{longest}");
     }
 
     #[test]

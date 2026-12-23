@@ -19,6 +19,7 @@ use crate::writer::Writer;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn run(args: ListenArgs) -> Result<()> {
+    return_large_memory();
     let path = args.db.path()?;
     let _lock = ServerLock::acquire(&path)?;
     let instance = format!("{:016x}", fastrand::u64(..));
@@ -83,6 +84,20 @@ pub fn run(args: ListenArgs) -> Result<()> {
     }
     result
 }
+
+/// Gives the memory of large webhooks back to the system as soon as they are done.
+/// Without this, glibc keeps much of it in case it is needed again. In a flood of
+/// 25 MiB webhooks, hookjar took three times as much.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn return_large_memory() {
+    const MIB: libc::c_int = 1024 * 1024;
+    // SAFETY: this only changes a setting, and no other thread is running yet.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, MIB) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn return_large_memory() {}
 
 /// Ready to use when this returns, so a signal right after start isn't missed.
 #[cfg(unix)]

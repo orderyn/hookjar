@@ -173,6 +173,10 @@ impl Forwarder {
                 return Err(Unreachable(match cause(&error) {
                     (Some(ErrorKind::ConnectionRefused), _) => "connection refused".into(),
                     (Some(ErrorKind::TimedOut), _) => self.no_connection(),
+                    // What rustls says when the app answers in plain HTTP.
+                    (_, text) if text.contains("InvalidContentType") => {
+                        "it doesn't speak https".into()
+                    }
                     (_, text) => text,
                 }));
             }
@@ -349,9 +353,12 @@ mod tests {
         }
     }
 
-    fn forwarder(address: &str) -> Forwarder {
-        let short = Duration::from_millis(300);
-        Forwarder::new(address.parse().unwrap(), "me", short, short).unwrap()
+    /// For apps that reply, and for those that don't.
+    const LONG: Duration = Duration::from_secs(20);
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn forwarder(address: &str, limit: Duration) -> Forwarder {
+        Forwarder::new(address.parse().unwrap(), "me", limit, limit).unwrap()
     }
 
     fn event(headers: &[u8], body: &[u8]) -> Event {
@@ -363,9 +370,9 @@ mod tests {
         }
     }
 
-    async fn send(address: &str) -> Result<Reply, Unreachable> {
+    async fn send(address: &str, limit: Duration) -> Result<Reply, Unreachable> {
         let event = event(b"", b"x");
-        forwarder(address).send(event, 42, 1, || {}).await
+        forwarder(address, limit).send(event, 42, 1, || {}).await
     }
 
     #[tokio::test]
@@ -381,7 +388,7 @@ mod tests {
         event.method = "PUT".into();
         event.path = "/a{b}%20c?x='1'&y=%2F".into();
 
-        let reply = forwarder(&format!("{address}/webhooks"))
+        let reply = forwarder(&format!("{address}/webhooks"), LONG)
             .send(event, 42, 3, || {})
             .await
             .unwrap();
@@ -426,7 +433,7 @@ mod tests {
         let (address, mut received) = app(b"HTTP/1.1 204 No Content\r\n\r\n").await;
         let headers = b"host: inner\r\nx-forwarded-host: example.com\r\n";
 
-        let reply = forwarder(&address)
+        let reply = forwarder(&address, LONG)
             .send(event(headers, b""), 1, 1, || {})
             .await;
         assert!(reply.unwrap().outcome.is_success());
@@ -461,7 +468,7 @@ mod tests {
             (b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nab", 200, true),
         ] {
             let (address, mut received) = app(reply).await;
-            let outcome = send(&address).await.unwrap().outcome;
+            let outcome = send(&address, LONG).await.unwrap().outcome;
             assert_eq!(outcome.status, Some(status));
             assert_eq!(outcome.is_success(), success, "{status}");
             assert!(received.recv().await.is_some());
@@ -477,15 +484,13 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             read_request(&mut stream).await;
             let head =
-                "HTTP/1.1 500 x\r\ncontent-encoding: gzip\r\ncontent-length: 3000000\r\n\r\n";
+                "HTTP/1.1 500 x\r\ncontent-encoding: gzip\r\ncontent-length: 30000000\r\n\r\n";
             stream.write_all(head.as_bytes()).await.unwrap();
             // The app must be able to send all of it.
-            stream.write_all(&[b'e'; 3_000_000]).await.unwrap();
+            stream.write_all(&vec![b'e'; 30_000_000]).await.unwrap();
         });
 
-        let long = Duration::from_secs(5);
-        let forwarder = Forwarder::new(address.parse().unwrap(), "me", long, long).unwrap();
-        let reply = forwarder.send(event(b"", b"x"), 1, 1, || {}).await.unwrap();
+        let reply = send(&address, LONG).await.unwrap();
 
         assert_eq!(reply.outcome.status, Some(500));
         assert_eq!(reply.start, [b'e'; 4096]);
@@ -494,18 +499,30 @@ mod tests {
 
     #[tokio::test]
     async fn no_connection_means_unreachable() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let error = send(&closed).await.unwrap_err().0;
+        let error = send("http://127.0.0.1:1", SHORT).await.unwrap_err().0;
         // Windows takes 2 seconds to say so, which is longer than this test waits.
         let slow = cfg!(windows) && error == "no connection within 0.3s";
         assert!(slow || error == "connection refused", "{error}");
 
-        assert!(send("http://no-such-host.invalid").await.is_err());
-        // Not a TLS server.
-        let (address, _received) = app(b"nonsense").await;
-        assert!(send(&address.replace("http", "https")).await.is_err());
+        assert!(send("http://no-such-host.invalid", LONG).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn https_for_an_app_without_it_is_explained() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 16 * 1024];
+            assert_ne!(stream.read(&mut buffer).await.unwrap(), 0);
+            let reply = b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(reply).await.unwrap();
+            // Until hookjar closes the connection.
+            let _ = stream.read(&mut buffer).await;
+        });
+
+        let error = send(&address, LONG).await.unwrap_err().0;
+        assert_eq!(error, "it doesn't speak https");
     }
 
     #[tokio::test]
@@ -522,11 +539,24 @@ mod tests {
         }
 
         let started = Instant::now();
-        let error = send(&format!("http://{address}")).await.unwrap_err().0;
+        let address = format!("http://{address}");
+        let error = send(&address, SHORT).await.unwrap_err().0;
         if cfg!(target_os = "linux") {
             assert_eq!(error, "no connection within 0.3s");
         }
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn https_that_never_starts_is_unreachable() {
+        // It accepts connections, but doesn't say anything.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+
+        let started = Instant::now();
+        let error = send(&address, SHORT).await.unwrap_err().0;
+        assert_eq!(error, "no connection within 0.3s");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
@@ -535,26 +565,28 @@ mod tests {
         let count = || _ = connections.fetch_add(1, Ordering::Relaxed);
 
         let (address, _received) = app(b"").await;
-        let forwarder = forwarder(&address);
-        let sent = forwarder.send(event(b"", b"x"), 1, 1, count).await;
+        let sent = forwarder(&address, LONG)
+            .send(event(b"", b"x"), 1, 1, count)
+            .await;
         let error = sent.unwrap().outcome.error.unwrap();
         assert!(error.starts_with("no reply: "), "{error}");
         assert_eq!(connections.load(Ordering::Relaxed), 1);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let forwarder = self::forwarder(&address);
-        let sent = forwarder.send(event(b"", b"x"), 1, 1, count).await;
+        let sent = forwarder(&address, SHORT)
+            .send(event(b"", b"x"), 1, 1, count)
+            .await;
         let outcome = sent.unwrap().outcome;
         assert_eq!(outcome.error.unwrap(), "no reply within 0.3s");
-        assert!(outcome.duration_ms >= 300);
+        assert!((300..2000).contains(&outcome.duration_ms));
         assert_eq!(connections.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]
     async fn what_cannot_be_sent_is_an_error_and_not_a_crash() {
         let mut bad = event(b"no colon\r\n", b"x");
-        let forwarder = forwarder("http://127.0.0.1:1");
+        let forwarder = forwarder("http://127.0.0.1:1", LONG);
         for _ in 0..2 {
             let reply = forwarder.send(bad, 1, 1, || {}).await.unwrap();
             let error = reply.outcome.error.unwrap();

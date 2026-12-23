@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -219,6 +219,19 @@ fn serve_one(
         "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: 13\r\n\r\nfrom the app\n"
     )?;
     stream.flush()
+}
+
+/// An address where nothing listens yet. Picking any free port could give one that
+/// another test gets in the meantime. The system never gives out these low ones.
+pub fn free_address() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let n = std::process::id() * 10 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let address = format!("127.0.0.1:{}", 20_000 + n % 5_000);
+        if TcpListener::bind(&address).is_ok() {
+            return address;
+        }
+    }
 }
 
 pub fn wait_until(what: &str, done: impl Fn() -> bool) {

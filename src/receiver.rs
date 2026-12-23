@@ -23,6 +23,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 
 use crate::forwarder::INSTANCE;
+use crate::output::one_line;
 use crate::path;
 use crate::time::now_ms;
 use crate::writer::{NewEvent, Writer};
@@ -168,6 +169,7 @@ impl Receiver {
             return self.own_page(&method, &path).await;
         }
 
+        let path = one_line(&path);
         match self.receive(request).await {
             Ok((id, bytes)) => {
                 tracing::info!("saved #{id} {method} {path} ({bytes} bytes)");

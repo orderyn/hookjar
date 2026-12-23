@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -10,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::{App, Server, post, wait_until};
+use common::{App, Server, free_address, post, wait_until};
 use rusqlite::Connection;
 
 /// State, tries and last result of each webhook, the oldest first.
@@ -31,12 +30,6 @@ fn list(db: &Path) -> Vec<String> {
     let mut rows: Vec<_> = rows.collect();
     rows.reverse();
     rows
-}
-
-/// An address where nothing listens now, but an app can start later.
-fn free_address() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
 }
 
 #[test]
@@ -80,6 +73,13 @@ fn a_webhook_reaches_the_app_unchanged() {
         "{log}"
     );
     assert!(!log.contains("secret"), "{log}");
+
+    // Characters that change how a line looks are printed as codes.
+    let path = "/a\u{9b}2J\u{202e}b";
+    assert_eq!(post(server.address, path, b"x").unwrap(), 200);
+    wait_until("it is in the log", || server.log().contains("saved #2 "));
+    let log = server.log();
+    assert!(log.contains("POST /a\\u009b2J\\u202eb (1 bytes)"), "{log}");
 }
 
 #[test]
@@ -100,10 +100,12 @@ fn webhooks_wait_while_the_app_is_down() {
     wait_until("all are delivered", || list(&db) == ["delivered 1 200"; 20]);
     assert_eq!(app.requests().len(), 20);
 
+    let down = format!("can't reach http://{address}: ");
+    let back = format!("http://{address} is back after ");
+    wait_until("it is in the log", || server.log().contains(&back));
     let log = server.log();
-    let origin = format!("http://{address}");
-    assert_eq!(log.matches(&format!("can't reach {origin}: ")).count(), 1);
-    assert_eq!(log.matches(&format!("{origin} is back after ")).count(), 1);
+    assert_eq!(log.matches(&down).count(), 1, "{log}");
+    assert_eq!(log.matches(&back).count(), 1, "{log}");
 }
 
 #[test]
@@ -154,17 +156,16 @@ fn options_can_be_environment_variables() {
             .env("HOOKJAR_MAX_ATTEMPTS", "1")
             .env("HOOKJAR_PRIORITY", "/a,/b"),
     );
-    for path in ["/first", "/c", "/b/x"] {
+    assert_eq!(post(server.address, "/first", b"x").unwrap(), 200);
+    wait_until("the only slot is taken", || app.requests().len() == 1);
+    for path in ["/c", "/b/x"] {
         assert_eq!(post(server.address, path, b"x").unwrap(), 200);
     }
 
-    wait_until("two of them were tried", || app.requests().len() == 2);
-    let log = server.log();
-    assert!(
-        log.contains("gave up on #1 after 1 tries: no reply within 1s"),
-        "{log}"
-    );
+    wait_until("the next one is sent", || app.requests().len() == 2);
     assert_eq!(app.requests()[1].head[0], "POST /webhooks/b/x HTTP/1.1");
+    let gave_up = "gave up on #1 after 1 tries: no reply within 1s";
+    wait_until("it is in the log", || server.log().contains(gave_up));
 }
 
 #[test]
@@ -194,7 +195,9 @@ fn forwarding_to_itself_does_not_multiply_webhooks() {
     );
     assert_eq!(post(one.address, "/", b"x").unwrap(), 200);
     wait_until("it was refused", || list(&second) == ["pending 1 508"]);
-    assert_eq!(list(&first), ["delivered 1 200"]);
+    wait_until("the first one is done", || {
+        list(&first) == ["delivered 1 200"]
+    });
 }
 
 #[cfg(unix)]
@@ -259,8 +262,8 @@ fn https_works_only_with_a_certificate_that_the_system_trusts() {
     let db = dir.path().join("wrong.db");
     let wrong = start(&db, "127.0.0.1");
     wait_until("it noticed that", || list(&db) == ["pending 0 app is down"]);
-    let log = wrong.log();
-    assert!(log.contains("invalid peer certificate"), "{log}");
+    let why = "invalid peer certificate";
+    wait_until("it is in the log", || wrong.log().contains(why));
     assert_eq!(app.requests().len(), 1);
 }
 

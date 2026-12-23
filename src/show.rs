@@ -2,7 +2,6 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension};
@@ -195,8 +194,8 @@ fn state(webhook: &Webhook, now: i64) -> String {
     if webhook.state == "pending" {
         if let Some(error) = &webhook.app_is_down {
             text += &format!(". The app is down: {}", one_line(error));
-        } else if let Ok(wait @ 1..) = u64::try_from(webhook.next_attempt_at - now) {
-            text += &format!(", the next in {}", short(Duration::from_millis(wait)));
+        } else if webhook.next_attempt_at > now {
+            text += &format!(", the next in {}", short(webhook.next_attempt_at - now));
         }
     }
     text

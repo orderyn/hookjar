@@ -4,8 +4,8 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Not ready to use yet.** hookjar can receive webhooks, save them safely, and show them
-> to you. Delivering them to your app isn't built yet.
+> **Early version.** Receiving, saving and delivering webhooks works. Sending one again by
+> hand and deleting old ones don't exist yet, and there is no release.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
@@ -13,8 +13,10 @@ Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
 
 ## Try it
 
+Here, your app takes webhooks at `http://localhost:8080/webhooks`:
+
 ```bash
-cargo run -- listen --db try.db
+cargo run -- listen --forward http://localhost:8080/webhooks --db try.db
 ```
 
 In another terminal, send a webhook. A `200` means that it is on disk:
@@ -23,7 +25,7 @@ In another terminal, send a webhook. A `200` means that it is on disk:
 curl -i -d '{"hello":"world"}' http://localhost:4000/stripe
 ```
 
-See what arrived:
+See how the delivery went:
 
 ```bash
 cargo run -- list --db try.db
@@ -33,7 +35,17 @@ cargo run -- list --db try.db
 cargo run -- show 1 --db try.db
 ```
 
+If your app is running, it got `POST /webhooks/stripe`. If it isn't, `list` says `app is
+down`. Start it, and the webhook arrives within 15 seconds.
+
 `hookjar --help` shows all commands, and `hookjar listen --help` the options of one.
+
+## Good to know
+
+- **Your app can get the same webhook twice**, for example after a crash. It should skip
+  events that it has already handled. [How to do that](docs/system-design/04-delivery.md#duplicates-what-the-app-must-do)
+- **Always put a path in `--forward`**, such as `/webhooks`. Then nobody can reach the rest
+  of your app through hookjar. [More about security](docs/system-design/06-security.md)
 
 ## Design
 
@@ -57,8 +69,8 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests include one that kills hookjar with `kill -9` while webhooks arrive, and checks
-that none it confirmed are lost.
+Some of the tests kill hookjar with `kill -9` again and again, while webhooks arrive and
+while they are delivered. They check that none it confirmed are lost.
 
 Changes go on a feature branch and are merged through a pull request.
 
