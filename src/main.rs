@@ -1,21 +1,35 @@
+mod cli;
+mod db;
+mod listen;
+mod path;
+mod receiver;
+mod writer;
+
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
 use clap::Parser;
 
-/// Receives webhooks for your app, saves them, and retries until your app accepts them.
-#[derive(Debug, Parser)]
-#[command(version, arg_required_else_help = true)]
-struct Cli {}
+use cli::{Cli, Command};
 
-fn main() {
-    Cli::parse();
-}
+fn main() -> ExitCode {
+    let cli = Cli::parse();
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::CommandFactory;
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_target(false)
+        .init();
 
-    #[test]
-    fn command_line_definition_is_valid() {
-        Cli::command().debug_assert();
+    let result = match cli.command {
+        Command::Listen(args) => listen::run(args),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
     }
 }

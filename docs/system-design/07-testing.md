@@ -21,9 +21,14 @@ Duplicates are allowed and counted.
 | App dies and returns | Stop it, send webhooks, start it. All arrive, and no attempts were used up |
 | Disk full | Small test disk. Senders get `503`, and the app isn't sent the same webhook repeatedly |
 
-An early check of the storage design has passed: a Python writer using the first
-version of this schema was killed with `kill -9` 25 times, and all 47,225 saves it had
-confirmed were still there. It must be repeated against the real program.
+**Receiving is covered** by `tests/crash.rs`: eight senders post as fast as they can while
+hookjar is killed again and again. It runs 10 rounds by default. For a longer run:
+
+```bash
+HOOKJAR_CRASH_ROUNDS=60 cargo test --test crash -- --nocapture
+```
+
+The delivery tests in the table come with the delivery code.
 
 **What this cannot prove:** `kill -9` stops the program, not the machine. Surviving
 a power cut depends on `synchronous = FULL` and on the disk being honest about

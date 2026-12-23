@@ -59,6 +59,7 @@ sender.
 | Method other than `POST`, `PUT` or `PATCH` | `405` |
 | Request body arrives too slowly | `408` |
 | Body over the size limit | `413` |
+| More than 100 headers, or very large ones (the limit is between 64 and 128 KiB, depending on how they arrive) | `431` |
 | Disk full, database error, or overloaded | `503` |
 
 After a `503`, senders that retry will try again later. If a save finishes just
@@ -97,7 +98,11 @@ app must check the signature against the public URL, not the local one.
 | Limit | Default | Reason |
 |---|---|---|
 | Body size | 25 MiB | Protects memory and disk |
-| Bodies held in memory, total | 256 MiB | Many large requests cannot exhaust memory |
+| Bodies held in memory, total | 256 MiB | Many large requests cannot exhaust memory. With SQLite's own copies, the whole program can reach about 650 MB |
+| Open connections | 512 | More wait until one closes |
+| Time for a new connection to send its first headers | 10 s | A client that stalls can't hold a connection |
+| Time for a body to arrive | 30 s | The same |
+| Idle time of a reused connection | 150 s | Must be longer than the proxy's own limit (Caddy: 2 minutes), or hookjar could close a connection just as the proxy uses it |
 | Deliveries at the same time | 10 | An app that just restarted is not flooded |
 | Wait for a save | 5 s | Reply `503` before the sender gives up |
 
@@ -112,7 +117,7 @@ next start.
 | Need | Choice |
 |---|---|
 | Async runtime | `tokio` |
-| HTTP server | `axum` |
+| HTTP server | `hyper`. `axum` is built on it, but its server can't time out clients that stall |
 | HTTP client | `reqwest`, with redirects and decompression turned off |
 | Database | `rusqlite` with SQLite built in, so users install nothing |
 | CLI | `clap` |

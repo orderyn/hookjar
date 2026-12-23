@@ -4,12 +4,26 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Not ready to use yet.** The design is done and the code has just started. Only
-> `--help` and `--version` work today.
+> **Not ready to use yet.** hookjar can receive webhooks and save them safely. Delivering
+> them to your app isn't built yet.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
 ```
+
+## Try it
+
+```bash
+cargo run -- listen --db try.db
+```
+
+In another terminal, send a webhook. A `200` means that it is on disk:
+
+```bash
+curl -i -d '{"hello":"world"}' http://localhost:4000/stripe
+```
+
+`hookjar listen --help` shows all options.
 
 ## Design
 
@@ -32,6 +46,9 @@ cargo clippy --all-targets --locked -- -D warnings
 ```bash
 cargo test --locked
 ```
+
+The tests include one that kills hookjar with `kill -9` while webhooks arrive, and checks
+that none it confirmed are lost.
 
 Changes go on a feature branch and are merged through a pull request.
 
