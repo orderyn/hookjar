@@ -90,7 +90,7 @@ replay after a success.
 
 | # | Question | Suggestion |
 |---|---|---|
-| 1 | Which license? | MIT |
+| 1 | Which license? | Decided: MIT |
 | 2 | Support Meta and Slack handshakes? | After the first version. For Meta, an option to pass `GET` requests straight to the app. For Slack, answer the challenge in hookjar |
 | 3 | Tell someone when a webhook fails for good? | After the first version. Until then, scripts can use `hookjar list --failed --json` |
 | 4 | Several apps behind one hookjar? | After the first version. Until then, run one hookjar per app, each with its own `--db` and `--port` |

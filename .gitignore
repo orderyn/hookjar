@@ -1,0 +1,8 @@
+/target
+
+# hookjar's own data files, which can contain private webhooks
+*.db
+*.db-shm
+*.db-wal
+*.lock
+!Cargo.lock
