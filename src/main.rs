@@ -1,8 +1,12 @@
 mod cli;
 mod db;
+mod list;
 mod listen;
+mod output;
 mod path;
 mod receiver;
+mod show;
+mod time;
 mod writer;
 
 use std::io::IsTerminal;
@@ -23,6 +27,8 @@ fn main() -> ExitCode {
 
     let result = match cli.command {
         Command::Listen(args) => listen::run(args),
+        Command::List(args) => list::run(args),
+        Command::Show(args) => show::run(args),
     };
 
     match result {

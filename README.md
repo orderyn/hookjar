@@ -4,8 +4,8 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Not ready to use yet.** hookjar can receive webhooks and save them safely. Delivering
-> them to your app isn't built yet.
+> **Not ready to use yet.** hookjar can receive webhooks, save them safely, and show them
+> to you. Delivering them to your app isn't built yet.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
@@ -23,7 +23,17 @@ In another terminal, send a webhook. A `200` means that it is on disk:
 curl -i -d '{"hello":"world"}' http://localhost:4000/stripe
 ```
 
-`hookjar listen --help` shows all options.
+See what arrived:
+
+```bash
+cargo run -- list --db try.db
+```
+
+```bash
+cargo run -- show 1 --db try.db
+```
+
+`hookjar --help` shows all commands, and `hookjar listen --help` the options of one.
 
 ## Design
 

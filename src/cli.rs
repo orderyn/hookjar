@@ -3,8 +3,10 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 
+use crate::db;
 use crate::receiver::MAX_BODIES_IN_MEMORY;
 
 /// Receives webhooks for your app, saves them, and retries until your app accepts them.
@@ -19,6 +21,23 @@ pub struct Cli {
 pub enum Command {
     /// Receive webhooks and save them. Delivering them to your app isn't built yet.
     Listen(ListenArgs),
+    /// Show the newest webhooks and their state.
+    List(ListArgs),
+    /// Show one webhook: its headers, every try, and its body.
+    Show(ShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DbArg {
+    /// Database file [default: hookjar/hookjar.db in your user data folder]
+    #[arg(long, env = "HOOKJAR_DB")]
+    db: Option<PathBuf>,
+}
+
+impl DbArg {
+    pub fn path(self) -> Result<PathBuf> {
+        self.db.map_or_else(db::default_path, Ok)
+    }
 }
 
 #[derive(Debug, Args)]
@@ -31,13 +50,52 @@ pub struct ListenArgs {
     #[arg(long, env = "HOOKJAR_BIND", default_value = "127.0.0.1")]
     pub bind: IpAddr,
 
-    /// Database file [default: hookjar/hookjar.db in your user data folder]
-    #[arg(long, env = "HOOKJAR_DB")]
-    pub db: Option<PathBuf>,
+    #[command(flatten)]
+    pub db: DbArg,
 
     /// Largest webhook to accept, such as 500KB or 25MiB.
     #[arg(long, env = "HOOKJAR_MAX_BODY", default_value = "25MiB", value_parser = parse_max_body)]
     pub max_body: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Only webhooks that your app never accepted.
+    #[arg(long, conflicts_with = "pending")]
+    pub failed: bool,
+
+    /// Only webhooks that still have to be delivered.
+    #[arg(long)]
+    pub pending: bool,
+
+    /// How many to show at most.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: u32,
+
+    /// Print JSON, for scripts.
+    #[arg(long)]
+    pub json: bool,
+
+    #[command(flatten)]
+    pub db: DbArg,
+}
+
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    /// The number that `hookjar list` shows.
+    #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+    pub id: i64,
+
+    /// Print only the body, exactly as it arrived.
+    #[arg(long, conflicts_with = "secrets")]
+    pub raw: bool,
+
+    /// Also show passwords, tokens, cookies and the query string.
+    #[arg(long)]
+    pub secrets: bool,
+
+    #[command(flatten)]
+    pub db: DbArg,
 }
 
 fn parse_max_body(text: &str) -> Result<usize, String> {

@@ -6,7 +6,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -23,6 +23,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 
 use crate::path;
+use crate::time::now_ms;
 use crate::writer::{NewEvent, Writer};
 
 pub const MAX_BODIES_IN_MEMORY: usize = 256 * 1024 * 1024;
@@ -295,13 +296,6 @@ fn header_lines(headers: &HeaderMap) -> Vec<u8> {
         lines.extend_from_slice(b"\r\n");
     }
     lines
-}
-
-fn now_ms() -> i64 {
-    let since_1970 = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(since_1970.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

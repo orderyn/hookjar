@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 pub const SCHEMA_VERSION: i64 = 1;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn default_path() -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("can't find your user data folder, use --db")?;
@@ -48,6 +49,28 @@ pub fn open(path: &Path) -> Result<Connection> {
     open_file(path).with_context(|| format!("can't open the database {}", path.display()))
 }
 
+/// For the commands that only look. It never creates or changes the database, and
+/// works while a server is running.
+pub fn open_to_read(path: &Path) -> Result<Connection> {
+    let context = || format!("can't open the database {}", path.display());
+    if !path.try_exists().with_context(context)? {
+        bail!(
+            "there is no database at {}. Start `hookjar listen` first, or choose another file with --db",
+            path.display()
+        );
+    }
+    let open = || {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        if is_new(&db)? {
+            bail!("it is empty");
+        }
+        Ok(db)
+    };
+    open().with_context(context)
+}
+
 fn open_file(path: &Path) -> Result<Connection> {
     create_parent(path)?;
     // Create it ourselves so that only the owner can read it. SQLite gives its
@@ -55,15 +78,8 @@ fn open_file(path: &Path) -> Result<Connection> {
     private_file(path)?;
 
     let mut db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-
-    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    let tables: i64 = db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-    match (version, tables) {
-        (SCHEMA_VERSION, _) | (0, 0) => {}
-        (0, _) => bail!("this file belongs to another program"),
-        _ => bail!("it was made by a newer version of hookjar"),
-    }
+    db.busy_timeout(BUSY_TIMEOUT)?;
+    let is_new = is_new(&db)?;
 
     // Only has an effect before the first table exists.
     db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -77,13 +93,25 @@ fn open_file(path: &Path) -> Result<Connection> {
     db.pragma_update(None, "fullfsync", true)?;
     db.pragma_update(None, "foreign_keys", true)?;
 
-    if version == 0 {
+    if is_new {
         let tx = db.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
     Ok(db)
+}
+
+/// Fails if the file isn't ours.
+fn is_new(db: &Connection) -> Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let tables: i64 = db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    match (version, tables) {
+        (SCHEMA_VERSION, _) => Ok(false),
+        (0, 0) => Ok(true),
+        (0, _) => bail!("this file belongs to another program"),
+        _ => bail!("it was made by a newer version of hookjar"),
+    }
 }
 
 fn create_parent(path: &Path) -> Result<()> {
@@ -174,6 +202,24 @@ mod tests {
                 .unwrap()
                 .starts_with("this is not")
         );
+    }
+
+    #[test]
+    fn looking_never_creates_or_changes_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+
+        let error = open_to_read(&path).unwrap_err().to_string();
+        assert!(error.contains("there is no database at"), "{error}");
+        assert!(!path.exists());
+
+        fs::write(&path, "").unwrap();
+        assert!(open_to_read(&path).is_err());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+        let _server = open(&path).unwrap();
+        let db = open_to_read(&path).unwrap();
+        assert!(db.execute("DELETE FROM events", []).is_err());
     }
 
     #[test]
