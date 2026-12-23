@@ -30,7 +30,12 @@ fn help_explains_what_it_does() {
 
 #[test]
 fn wrong_usage_exits_with_2() {
-    for args in [&[][..], &["--no-such-option"], &["no-such-command"]] {
+    for args in [
+        &[][..],
+        &["--no-such-option"],
+        &["no-such-command"],
+        &["listen", "--max-body", "0"],
+    ] {
         let out = hookjar(args);
 
         assert_eq!(out.status.code(), Some(2), "arguments: {args:?}");

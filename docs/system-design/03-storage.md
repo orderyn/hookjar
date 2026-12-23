@@ -19,6 +19,8 @@ erDiagram
 - **attempts**: each HTTP call to the app and its result.
 - **targets**: the app, if it cannot be reached right now, so `status` can show it.
   Cleared when the server starts.
+- **space_check**: lets the [health check](05-cli.md#health-check) find out whether a full
+  disk has room again.
 
 ```sql
 CREATE TABLE events (
@@ -26,7 +28,7 @@ CREATE TABLE events (
   received_at INTEGER NOT NULL,             -- Unix time in ms, like all times here
   method      TEXT    NOT NULL,
   path        TEXT    NOT NULL,             -- includes the query string
-  headers     BLOB    NOT NULL,             -- "name: value" lines, in order
+  headers     BLOB    NOT NULL,             -- "name: value" lines. Repeated names keep their order
   body        BLOB    NOT NULL              -- exact bytes
 ) STRICT;
 
@@ -63,6 +65,10 @@ CREATE TABLE targets (
   origin     TEXT PRIMARY KEY,              -- e.g. "http://localhost:8080"
   down_since INTEGER NOT NULL,
   last_error TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE space_check (
+  filler BLOB NOT NULL                      -- used by the health check, normally empty
 ) STRICT;
 ```
 

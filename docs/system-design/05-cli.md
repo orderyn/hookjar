@@ -26,7 +26,7 @@ hookjar listen --forward http://localhost:8080/webhooks
 | `--timeout <time>` | `30s` | How long the app has to reply |
 | `--concurrency <n>` | `10` | Deliveries at the same time |
 | `--priority <path>` | none | Send webhooks arriving on this path first. Can be used several times |
-| `--max-body <size>` | `25MiB` | Largest webhook accepted |
+| `--max-body <size>` | `25MiB` | Largest webhook accepted, up to `256MiB` |
 | `--keep <time>` | `7d` | How long to keep delivered webhooks |
 | `--keep-failed <time>` | `30d` | How long to keep failed webhooks |
 
@@ -92,8 +92,11 @@ replay an old webhook, your app may reject it for that reason.
 
 ## Health check
 
-`GET /_hookjar/health` returns `200` when the database can be written, otherwise
-`503`. It shows nothing else. Paths under `/_hookjar/` are reserved and never
+`GET /_hookjar/health` returns `200` when webhooks can be saved, otherwise `503`. A full
+disk can still have room for a tiny write, so after a failed save it stays `503` until a
+write of the same size works.
+
+It shows nothing else. Paths under `/_hookjar/` are reserved and never
 forwarded.
 
 ## Exit codes

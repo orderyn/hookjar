@@ -1,0 +1,191 @@
+//! Opens the database file and makes sure only one server uses it.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use rusqlite::Connection;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub fn default_path() -> Result<PathBuf> {
+    let dir = dirs::data_local_dir().context("can't find your user data folder, use --db")?;
+    Ok(dir.join("hookjar").join("hookjar.db"))
+}
+
+/// Held while a server runs. The system releases it even after `kill -9`.
+#[derive(Debug)]
+pub struct ServerLock {
+    _file: File,
+}
+
+impl ServerLock {
+    pub fn acquire(db: &Path) -> Result<Self> {
+        create_parent(db)?;
+
+        let mut name = OsString::from(db);
+        name.push(".lock");
+        let path = PathBuf::from(name);
+
+        let file = private_file(&path)
+            .with_context(|| format!("can't open the lock file {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => bail!(
+                "another hookjar is already using {}. Stop it, or choose another file with --db",
+                db.display()
+            ),
+            Err(TryLockError::Error(error)) => {
+                Err(error).with_context(|| format!("can't lock {}", path.display()))
+            }
+        }
+    }
+}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    open_file(path).with_context(|| format!("can't open the database {}", path.display()))
+}
+
+fn open_file(path: &Path) -> Result<Connection> {
+    create_parent(path)?;
+    // Create it ourselves so that only the owner can read it. SQLite gives its
+    // extra files the same permissions.
+    private_file(path)?;
+
+    let mut db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let tables: i64 = db.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    match (version, tables) {
+        (SCHEMA_VERSION, _) | (0, 0) => {}
+        (0, _) => bail!("this file belongs to another program"),
+        _ => bail!("it was made by a newer version of hookjar"),
+    }
+
+    // Only has an effect before the first table exists.
+    db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if mode != "wal" {
+        bail!("SQLite can't use WAL mode here. The file must be on a local disk");
+    }
+    // Sync to disk on every commit. Without this, a power cut could lose
+    // webhooks that were already answered with 200.
+    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "fullfsync", true)?;
+    db.pragma_update(None, "foreign_keys", true)?;
+
+    if version == 0 {
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    Ok(db)
+}
+
+fn create_parent(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pragma(db: &Connection, name: &str) -> i64 {
+        db.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn new_file_has_the_settings_that_keep_webhooks_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("some/new/folder/hookjar.db");
+
+        // The second time, the file already exists.
+        for _ in 0..2 {
+            let db = open(&path).unwrap();
+            assert_eq!(pragma(&db, "synchronous"), 2, "FULL");
+            assert_eq!(pragma(&db, "fullfsync"), 1);
+            assert_eq!(pragma(&db, "foreign_keys"), 1);
+            assert_eq!(pragma(&db, "auto_vacuum"), 2, "INCREMENTAL");
+            assert_eq!(pragma(&db, "user_version"), SCHEMA_VERSION);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+        let _lock = ServerLock::acquire(&path).unwrap();
+        let _db = open(&path).unwrap();
+
+        let mut names = Vec::new();
+        for entry in fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            let mode = entry.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{:?}", entry.file_name());
+            names.push(entry.file_name());
+        }
+        assert_eq!(names.len(), 4, "database, wal, shm and lock: {names:?}");
+    }
+
+    #[test]
+    fn refuses_files_it_did_not_make() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let other = dir.path().join("other.db");
+        Connection::open(&other)
+            .unwrap()
+            .execute_batch("CREATE TABLE theirs (x)")
+            .unwrap();
+        let error = format!("{:#}", open(&other).unwrap_err());
+        assert!(error.contains("another program"), "{error}");
+
+        let newer = dir.path().join("newer.db");
+        open(&newer)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        let error = format!("{:#}", open(&newer).unwrap_err());
+        assert!(error.contains("newer version"), "{error}");
+
+        let text = dir.path().join("notes.txt");
+        fs::write(&text, "this is not a database, just some text".repeat(50)).unwrap();
+        assert!(open(&text).is_err());
+        assert!(
+            fs::read_to_string(&text)
+                .unwrap()
+                .starts_with("this is not")
+        );
+    }
+
+    #[test]
+    fn only_one_server_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+
+        let first = ServerLock::acquire(&path).unwrap();
+        let error = ServerLock::acquire(&path).unwrap_err().to_string();
+        assert!(error.contains("already using"), "{error}");
+
+        drop(first);
+        ServerLock::acquire(&path).unwrap();
+    }
+}
