@@ -435,6 +435,7 @@ name = "hookjar"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "bytes",
  "clap",
  "dirs",

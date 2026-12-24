@@ -91,11 +91,21 @@ impl Drop for Server {
 
 /// Returns the reply's status, or an error if there was no complete reply.
 pub fn post(address: SocketAddr, path: &str, body: &[u8]) -> std::io::Result<u16> {
+    post_with(address, path, "X-Test: secret-header\r\n", body)
+}
+
+/// Each of the headers ends with a line break.
+pub fn post_with(
+    address: SocketAddr,
+    path: &str,
+    headers: &str,
+    body: &[u8],
+) -> std::io::Result<u16> {
     let mut stream = TcpStream::connect(address)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     write!(
         stream,
-        "POST {path} HTTP/1.1\r\nHost: test\r\nX-Test: secret-header\r\n\
+        "POST {path} HTTP/1.1\r\nHost: test\r\n{headers}\
          Connection: close\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )?;
@@ -235,7 +245,11 @@ pub fn free_address() -> String {
 }
 
 pub fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    wait_up_to(Duration::from_secs(20), what, done);
+}
+
+pub fn wait_up_to(limit: Duration, what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + limit;
     while !done() {
         assert!(Instant::now() < end, "waited too long until {what}");
         thread::sleep(Duration::from_millis(10));
