@@ -1,0 +1,212 @@
+name: Release
+
+# On a pull request, this builds and tries the downloads, but publishes nothing.
+# "Run workflow" on main publishes the version in Cargo.toml.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/release/**
+      - .github/workflows/release.yml
+      - CHANGELOG.md
+      - Cargo.lock
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          version=$(cargo metadata --format-version 1 --locked --no-deps | jq -r '.packages[0].version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          # What CHANGELOG.md says about this version goes on the release page.
+          awk -v heading="## $version" '/^## / { found = $0 == heading; next } found' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md says nothing about $version"; exit 1; }
+
+          if [ "$PUBLISH" = true ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Only main can be published"; exit 1; }
+            if git ls-remote --exit-code --tags origin "v$version"; then
+              echo "::error::$version is already published. Change the version in Cargo.toml first"
+              exit 1
+            fi
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
+  build:
+    name: Build for ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          # What is built on an old Linux also runs on newer ones, but not the other way round.
+          - { name: linux-x86_64, runner: ubuntu-latest, container: "almalinux:8" }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm, container: "almalinux:8" }
+          - { name: macos, runner: macos-latest }
+          - { name: windows-x86_64, runner: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Otherwise, Windows users would have to install Microsoft's C++ runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - name: Install a compiler and Rust
+        if: matrix.container
+        run: |
+          dnf install -y -q gcc-toolset-14-gcc
+          echo /opt/rh/gcc-toolset-14/root/usr/bin >> "$GITHUB_PATH"
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Make one file for both kinds of Mac
+        if: matrix.name == 'macos'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output hookjar target/release/hookjar target/x86_64-apple-darwin/release/hookjar
+          mv hookjar target/release/hookjar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built-${{ matrix.name }}
+          path: |
+            target/release/hookjar
+            target/release/hookjar.exe
+          if-no-files-found: error
+
+  pack:
+    name: Pack the downloads
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: built-*
+          path: built
+      - run: python3 .github/release/licenses.py > THIRD-PARTY-LICENSES.txt
+      - run: |
+          mkdir downloads
+          for folder in built/*; do
+            name=hookjar-${folder#built/built-}
+            cp LICENSE THIRD-PARTY-LICENSES.txt "$folder"
+            if [ -f "$folder/hookjar.exe" ]; then
+              (cd "$folder" && zip -9 "$GITHUB_WORKSPACE/downloads/$name.zip" *)
+            else
+              chmod 755 "$folder/hookjar"
+              tar -C "$folder" --owner=0 --group=0 -czf "downloads/$name.tar.gz" hookjar LICENSE THIRD-PARTY-LICENSES.txt
+            fi
+          done
+          cd downloads
+          sha256sum * > SHA256SUMS
+          ls -l
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: downloads
+          path: downloads
+
+  try:
+    name: Try the download for ${{ matrix.name }}
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-latest }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: macos, runner: macos-latest }
+          - { name: windows-x86_64, runner: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: downloads
+          path: downloads
+      - name: Unpack it, like docs/guide.md and README.md say
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            /c/Windows/System32/tar.exe -xf downloads/hookjar-windows-x86_64.zip
+          else
+            tar xzf "downloads/hookjar-${{ matrix.name }}.tar.gz" hookjar
+          fi
+      - run: .github/release/try.sh ./hookjar
+      - name: Try it on a Mac with an Intel processor
+        if: runner.os == 'macOS'
+        run: |
+          lipo -archs hookjar
+          lipo -thin x86_64 -output hookjar-intel hookjar
+          .github/release/try.sh ./hookjar-intel
+      - name: Try it on other Linux systems
+        if: runner.os == 'Linux'
+        run: |
+          for system in almalinux:8 amazonlinux:2023 debian:11-slim ubuntu:20.04 fedora:latest; do
+            echo "== $system"
+            docker run --rm -v "$PWD:/here:ro" "$system" /here/.github/release/try.sh /here/hookjar
+          done
+
+  publish:
+    name: Publish
+    if: github.event_name == 'workflow_dispatch'
+    needs: [version, try]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: downloads
+          path: downloads
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: >
+          gh release create "v$VERSION" downloads/*
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "hookjar $VERSION" --notes-file notes.md

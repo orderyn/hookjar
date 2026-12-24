@@ -84,6 +84,16 @@ path: an old Caddy sent [the body of another one](09-deployment.md#which-caddy).
 
 This is done by hand, before a release and when the Caddyfiles change.
 
+## Every download works
+
+Before a version is published, all tests run on the optimized build for each system. Then each
+download is unpacked on its own system and has to receive and deliver a webhook, on Linux also
+in containers with old and new systems. If one of them fails, nothing is published.
+
+The Linux downloads are built on AlmaLinux 8, because a program that is built on an old Linux
+also runs on newer ones. We tried a build that runs on every Linux, with musl, but it was only
+half as fast.
+
 ## Benchmark
 
 Measure on a normal laptop or server disk, and publish the machine details with the
