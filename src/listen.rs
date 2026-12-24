@@ -7,6 +7,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
+use crate::cleaner::{Cleaner, Keep};
 use crate::cli::ListenArgs;
 use crate::db::{self, ServerLock};
 use crate::dispatcher::{self, Dispatcher};
@@ -33,6 +34,11 @@ pub fn run(args: ListenArgs) -> Result<()> {
         forwarder,
         dispatcher::Settings::new(args.concurrency.into(), args.max_attempts),
     );
+    let keep = Keep {
+        delivered: args.keep,
+        failed: args.keep_failed,
+    };
+    let cleaner = Cleaner::new(path.clone(), writer.clone(), keep);
     let settings = receiver::Settings::new(args.priority, instance, args.max_body);
 
     let runtime = Runtime::new().context("can't start")?;
@@ -52,7 +58,7 @@ pub fn run(args: ListenArgs) -> Result<()> {
         }
         tracing::info!("listening on http://{}", listener.local_addr()?);
 
-        // Receiving and sending stop together.
+        // All parts stop together.
         let (stop, stopped) = watch::channel(false);
         let stopped = || {
             let mut stopped = stopped.clone();
@@ -66,6 +72,10 @@ pub fn run(args: ListenArgs) -> Result<()> {
             },
             async {
                 dispatcher.run(stopped()).await;
+                Ok(())
+            },
+            async {
+                cleaner.run(stopped()).await;
                 Ok(())
             },
             receiver::serve(listener, writer, settings, stopped()),

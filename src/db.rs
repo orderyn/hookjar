@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use rusqlite::{Connection, OpenFlags};
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -116,6 +116,19 @@ fn open_existing(path: &Path, access: OpenFlags) -> Result<Connection> {
     open().with_context(context)
 }
 
+/// Explains why a webhook isn't there.
+pub fn not_found(db: &Connection, path: &Path, id: i64) -> Error {
+    // SQLite remembers the last ID, and never uses one twice.
+    let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'events' AND seq >= ?)";
+    match db.query_row(sql, [id], |row| row.get(0)) {
+        Ok(true) => anyhow!(
+            "webhook {id} was old, so it was deleted. \
+             `hookjar listen` has --keep and --keep-failed to keep them longer"
+        ),
+        _ => anyhow!("there is no webhook {id} in {}", path.display()),
+    }
+}
+
 fn open_file(path: &Path) -> Result<Connection> {
     create_parent(path)?;
     // Create it ourselves so that only the owner can read it. SQLite gives its
@@ -126,8 +139,11 @@ fn open_file(path: &Path) -> Result<Connection> {
     db.busy_timeout(BUSY_TIMEOUT)?;
     let is_new = is_new(&db)?;
 
-    // Only has an effect before the first table exists.
-    db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    if is_new {
+        // Only has an effect before the first table exists. Later, it would be a
+        // write that stops hookjar from starting if the disk is full.
+        db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if mode != "wal" {
         bail!("SQLite can't use WAL mode here. The file must be on a local disk");
@@ -202,6 +218,23 @@ mod tests {
             assert_eq!(pragma(&db, "auto_vacuum"), 2, "INCREMENTAL");
             assert_eq!(pragma(&db, "user_version"), SCHEMA_VERSION);
         }
+    }
+
+    #[test]
+    fn opening_an_existing_file_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+        let first = open(&path).unwrap();
+        let changes = || -> i64 { pragma(&first, "data_version") };
+
+        let before = changes();
+        let second = open(&path).unwrap();
+        assert_eq!(changes(), before);
+        second.execute("DELETE FROM events", []).unwrap();
+        second
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        assert_ne!(changes(), before, "a write is noticed");
     }
 
     #[cfg(unix)]
@@ -285,6 +318,26 @@ mod tests {
         assert_eq!(pragma(&db, "fullfsync"), 1);
         assert_eq!(pragma(&db, "foreign_keys"), 1);
         db.execute("DELETE FROM events", []).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_webhook_is_not_one_that_never_existed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hookjar.db");
+        let db = open(&path).unwrap();
+        let reason = |id| not_found(&db, &path, id).to_string();
+        assert!(reason(1).starts_with("there is no webhook 1 in "));
+
+        db.execute_batch(
+            "INSERT INTO events (received_at, method, path, headers, body) VALUES
+               (0, 'POST', '/', x'', x''), (0, 'POST', '/', x'', x'');
+             DELETE FROM events;",
+        )
+        .unwrap();
+        for id in [1, 2] {
+            assert!(reason(id).contains("was old, so it was deleted"));
+        }
+        assert!(reason(3).starts_with("there is no webhook 3 in "));
     }
 
     #[test]

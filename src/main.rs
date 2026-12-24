@@ -1,3 +1,4 @@
+mod cleaner;
 mod cli;
 mod db;
 mod dispatcher;

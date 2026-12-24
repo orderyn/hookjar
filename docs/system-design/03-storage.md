@@ -167,8 +167,19 @@ This is why there is no queue in memory. See
 | `failed` | 30 days (`--keep-failed`) |
 | `pending` | Never deleted automatically |
 
-An event is deleted only when none of its deliveries is pending and the newest one
-is past its limit. Cleanup runs hourly in small batches so it doesn't hold up new
-webhooks.
+The time starts when the webhook was delivered or failed for good. An event is deleted
+only when none of its deliveries is pending and the newest one is past its limit. A
+replay therefore starts the time again. Test sends don't count.
+
+Cleanup runs when hookjar starts, and then every hour. Nothing can be saved while
+something is deleted, so it works in steps of up to 100 webhooks and about 10 ms, and
+pauses in between. In a test, deleting 300,000 webhooks (1.2 GB) took one minute. During
+that time, 99% of the new webhooks were answered within 8 ms, and all within 30 ms.
+
+After each step, the free space goes back to the system, so the file gets smaller.
+
+**If the disk is completely full,** SQLite can't delete anything either, because that needs
+a little room first. New webhooks get a `503` then. Free a few megabytes, and hookjar
+continues without a restart. It tries to clean up again every minute until that works.
 
 [wal]: https://www.sqlite.org/wal.html

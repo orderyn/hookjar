@@ -60,7 +60,7 @@ fn replay_one(db: &mut Connection, path: &Path, id: i64) -> Result<()> {
     let now = now_ms();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(newest) = newest(&tx, id)? else {
-        bail!("there is no webhook {id} in {}", path.display());
+        return Err(db::not_found(&tx, path, id));
     };
     let replayed = replay(&tx, id, &newest, now).context("can't save the replay")?;
     tx.commit().context("can't save the replay")?;
@@ -193,7 +193,7 @@ fn replay_if_failed(db: &mut Connection, event_ids: &[i64], now: i64) -> rusqlit
 /// Sends a webhook to another address, without retries.
 fn send_once(db: &mut Connection, path: &Path, id: i64, to: Target) -> Result<()> {
     let Some(event) = read_event(db, id).optional()? else {
-        bail!("there is no webhook {id} in {}", path.display());
+        return Err(db::not_found(db, path, id));
     };
     let instance = forwarder::new_instance();
     let forwarder = Forwarder::new(to.clone(), &instance, CONNECT_TIMEOUT, TIMEOUT)?;

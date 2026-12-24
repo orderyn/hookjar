@@ -4,8 +4,7 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Early version.** Receiving, saving, delivering and replaying webhooks works. Deleting
-> old ones doesn't exist yet, so the database only grows, and there is no release.
+> **Early version.** All the main features work, but there is no release yet.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
@@ -56,6 +55,9 @@ cargo run -- status --db try.db
 
 - **Your app can get the same webhook twice**, for example after a crash. It should skip
   events that it has already handled. [How to do that](docs/system-design/04-delivery.md#duplicates-what-the-app-must-do)
+- **Old webhooks are deleted automatically**, 7 days after your app accepted them, or 30
+  days after they failed. `--keep` and `--keep-failed` change that. Webhooks that still
+  wait for your app are never deleted.
 - **Always put a path in `--forward`**, such as `/webhooks`. Then nobody can reach the rest
   of your app through hookjar. [More about security](docs/system-design/06-security.md)
 

@@ -30,6 +30,8 @@ hookjar listen --forward http://localhost:8080/webhooks
 | `--keep <time>` | `7d` | How long to keep delivered webhooks |
 | `--keep-failed <time>` | `30d` | How long to keep failed webhooks |
 
+Times are a number with `s`, `m`, `h` or `d`, such as `30s` or `7d`.
+
 Every option can also be an environment variable, such as `HOOKJAR_FORWARD`. That
 suits containers. There is no config file in the first version.
 
@@ -41,6 +43,11 @@ database connections.
 **Choosing `--priority`:** use the path that hookjar receives, not the path in your
 app. `/stripe` matches `/stripe` and `/stripe/refunds`, but not `/stripe-test`. In an
 environment variable, separate several paths with commas.
+
+**Choosing `--keep` and `--keep-failed`:** webhooks that are still waiting are never
+deleted, however old they are. To keep everything, use a very long time such as `36500d`.
+If you ask for a webhook that is already gone, `show` and `replay` say that it was deleted.
+See [Cleanup](03-storage.md#cleanup).
 
 ## status
 

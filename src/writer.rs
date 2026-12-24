@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use anyhow::Context;
 use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, oneshot};
 
@@ -70,6 +71,7 @@ enum Job {
     Save(NewEvent, Reply<i64>),
     Change(Change, Reply<()>),
     Check(Reply<()>),
+    Run(Box<dyn FnOnce(&mut Connection) + Send>),
 }
 
 #[derive(Clone)]
@@ -131,6 +133,18 @@ impl Writer {
         self.send(Job::Check).await
     }
 
+    /// Runs something else in between. Nothing can be saved until it is done.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> T + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let (reply, result) = oneshot::channel();
+        let work = Box::new(move |db: &mut Connection| _ = reply.send(work(db)));
+        // An error here means the same as one below.
+        let _ = self.jobs.send(Job::Run(work)).await;
+        result.await.context("the database writer has stopped")
+    }
+
     /// Finishes only if the writer thread stops, which means something is broken.
     pub async fn stopped(&self) {
         self.jobs.closed().await;
@@ -153,6 +167,7 @@ fn run(mut db: Connection, mut waiting: mpsc::Receiver<Job>, saved: &Notify) {
     let mut changes = Vec::new();
     let mut change_replies = Vec::new();
     let mut check_replies = Vec::new();
+    let mut other_work = Vec::new();
     // The size of the largest webhook that could not be saved, until one of
     // that size fits again.
     let mut failed_size: Option<usize> = None;
@@ -170,6 +185,7 @@ fn run(mut db: Connection, mut waiting: mpsc::Receiver<Job>, saved: &Notify) {
                     change_replies.push(reply);
                 }
                 Job::Check(reply) => check_replies.push(reply),
+                Job::Run(work) => other_work.push(work),
             }
             next = if events.len() + changes.len() < MAX_BATCH {
                 waiting.try_recv().ok()
@@ -219,6 +235,9 @@ fn run(mut db: Connection, mut waiting: mpsc::Receiver<Job>, saved: &Notify) {
                 Err(error) => tracing::error!("webhooks can't be saved right now: {error}"),
             }
             answer(&mut check_replies, &result);
+        }
+        for work in other_work.drain(..) {
+            work(&mut db);
         }
     }
 }
