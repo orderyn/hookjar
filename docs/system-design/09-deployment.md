@@ -1,7 +1,8 @@
 # 09 Deployment
 
 hookjar is a separate program in front of your app. Only webhooks go through it.
-Normal visitors go straight to the app.
+Normal visitors go straight to the app. The [user guide](../guide.md) shows how to set it up,
+step by step. This page explains why it looks like that.
 
 ## One server
 
@@ -18,7 +19,9 @@ flowchart LR
 ```
 example.com {
     handle_path /webhooks/* {
-        reverse_proxy localhost:4000
+        reverse_proxy localhost:4000 {
+            lb_try_duration 15s
+        }
     }
     handle {
         reverse_proxy localhost:8080
@@ -39,7 +42,18 @@ sender or the app:
 | hookjar receives | `/github` |
 | App receives | `/webhooks/github` |
 
-**What it covers:** the app crashing, restarting or being deployed.
+`lb_try_duration` makes Caddy wait while hookjar can't be reached. A restart of hookjar takes
+up to 10 seconds, because it lets running deliveries end. We tested it while six senders sent
+without a pause:
+
+| | Webhooks that got a `502` |
+|---|---|
+| 20 restarts | 0 of 1,830 |
+| 20 times `kill -9` | 12 of 844, which were being received at that moment |
+
+Without the line, 122 of 446 got a `502` during two restarts and two `kill -9`.
+
+**What it covers:** the app crashing, restarting or being deployed, and hookjar restarting.
 **What it doesn't:** the whole server going down.
 
 ## Two servers
@@ -66,6 +80,7 @@ example.com {
             fail_duration 10s
             transport http {
                 dial_timeout 1s
+                keepalive off
             }
         }
     }
@@ -88,6 +103,7 @@ hookjar listen --bind 10.0.0.1 --forward http://10.0.0.3:8080/webhooks
 | `lb_try_duration` | If a connection fails, keeps trying for up to 5 seconds |
 | `fail_duration` | **Needed.** After a failed connection, skips that hookjar for 10 seconds, so the next try goes to the other one |
 | `dial_timeout` | Gives up on a server that doesn't answer at all after 1 second |
+| `keepalive off` | **Needed.** Uses a new connection for each webhook. On an old one, Caddy can't tell that the server is gone. This takes 0.3 ms |
 
 We tested this with Caddy 2.11.9 and two hookjars:
 
@@ -99,8 +115,8 @@ We tested this with Caddy 2.11.9 and two hookjars:
 Without `fail_duration`, Caddy kept retrying the dead one and the sender got a `502`, until
 the next health check.
 
-**Ubuntu 24.04** ships the older Caddy 2.6.2. It also needs the line `buffer_requests`
-inside `reverse_proxy`. Without it, the first webhook after a failure got a `502`.
+Without `keepalive off`, a webhook that Caddy sent on an old connection to the lost server
+had no answer after 15 seconds. Most senders give up before that.
 
 **Limits of this setup**
 
@@ -114,6 +130,17 @@ inside `reverse_proxy`. Without it, the first webhook after a failure got a `502
 - Two hookjars can't share one database file. The second refuses to start.
 
 You don't need this for speed. See [very large bursts](03-storage.md#very-large-bursts).
+
+## Which Caddy
+
+Use Caddy from [its own site](https://caddyserver.com/docs/install). **Don't use Caddy 2.6.2**,
+which Ubuntu 24.04 ships:
+
+- After a failed connection, its next try often fails too if the webhook has a body. The
+  sender gets a `502`.
+- Its option `buffer_requests` seems to solve that, but then it can send **the body of another
+  webhook**. In our test, 35 of 411 were wrong, also without hookjar. hookjar can't notice
+  this.
 
 ## On a laptop
 

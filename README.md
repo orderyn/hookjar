@@ -4,7 +4,8 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Early version.** All the main features work, but there is no release yet.
+> **Early version.** All the main features work, but there is no release yet, so you have to
+> build it yourself.
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
@@ -50,6 +51,11 @@ cargo run -- status --db try.db
 ```
 
 `hookjar --help` shows all commands, and `hookjar listen --help` the options of one.
+
+## Use it on a server
+
+The **[user guide](docs/guide.md)** shows how to install hookjar, run it as a service, and put
+it behind Caddy. It also covers updates and typical problems.
 
 ## Good to know
 

@@ -1,7 +1,8 @@
 # hookjar system design
 
-**Status:** being built. The first three [steps](#build-order) work: hookjar receives, saves
-and delivers webhooks, can replay them, and deletes old ones.
+**Status:** all features work: hookjar receives, saves and delivers webhooks, can replay them,
+and deletes old ones. The first release is still missing. To use hookjar, read the
+[user guide](../guide.md).
 
 hookjar sits in front of your app and receives webhooks for it. It saves each
 one to disk, replies to the sender, then delivers it to your app and retries
