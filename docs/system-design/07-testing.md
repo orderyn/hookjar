@@ -53,11 +53,11 @@ These run against a test app that can be told how to reply.
 - **Locking:** a second server on the same file refuses to start
 - **Replay:** a failed webhook arrives after the app is fixed, one that is still being
   retried isn't sent twice, and a test send never changes a webhook's state
+- **Cleanup:** old webhooks are deleted and the file gets smaller, but one that is still
+  waiting is never deleted, even if it was replayed after a long time
 
 Tests wait milliseconds where the real schedule waits seconds or hours. That schedule is
 checked too, but without waiting for it.
-
-Still to come, together with that feature: cleanup never deletes a pending webhook.
 
 ## Works with a real framework
 

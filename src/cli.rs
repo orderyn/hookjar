@@ -98,6 +98,26 @@ pub struct ListenArgs {
     /// Largest webhook to accept, such as 500KB or 25MiB.
     #[arg(long, env = "HOOKJAR_MAX_BODY", default_value = "25MiB", value_parser = parse_max_body)]
     pub max_body: usize,
+
+    /// How long to keep webhooks that your app accepted, such as 12h or 7d.
+    #[arg(
+        long,
+        env = "HOOKJAR_KEEP",
+        value_name = "TIME",
+        default_value = "7d",
+        value_parser = parse_time
+    )]
+    pub keep: Duration,
+
+    /// How long to keep webhooks that failed. Those that still wait are never deleted.
+    #[arg(
+        long,
+        env = "HOOKJAR_KEEP_FAILED",
+        value_name = "TIME",
+        default_value = "30d",
+        value_parser = parse_time
+    )]
+    pub keep_failed: Duration,
 }
 
 #[derive(Debug, Args)]
@@ -205,7 +225,8 @@ fn parse_time(text: &str) -> Result<Duration, String> {
         "s" => 1,
         "m" => 60,
         "h" => 60 * 60,
-        _ => return Err("use a number with s, m or h, such as 30s".into()),
+        "d" => 24 * 60 * 60,
+        _ => return Err("use a number with s, m, h or d, such as 30s".into()),
     };
 
     number
@@ -282,10 +303,13 @@ mod tests {
             "1.5s",
             "30 bananas",
             "61m",
+            "1d",
             "99999999999999999h",
         ] {
             assert!(parse_timeout(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(parse_time("7d"), Ok(Duration::from_secs(604_800)));
+        assert!(parse_time("999999999999999999d").is_err());
     }
 
     #[test]

@@ -24,7 +24,7 @@ flowchart TB
 | **Writer** | The only part of the server that writes to the database. Groups waiting writes into one commit |
 | **Dispatcher** | The one job that picks what to send. Starts due deliveries, up to a limit, and tracks whether the app is reachable |
 | **Forwarder** | Sends one webhook to the app and reports the result. Up to 10 run at once |
-| **Cleaner** | Deletes old finished webhooks |
+| **Cleaner** | Deletes old finished webhooks, in small steps between the Writer's other work |
 | **CLI** | Shows stored webhooks and adds replays |
 
 ## Normal path

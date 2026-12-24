@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::cli::ShowArgs;
@@ -69,7 +69,7 @@ fn load(path: &Path, id: i64) -> Result<Webhook> {
     // One transaction, so that a server can't change something in between.
     let tx = db.transaction()?;
     let Some(mut webhook) = read(&tx, id)? else {
-        bail!("there is no webhook {id} in {}", path.display());
+        return Err(db::not_found(&tx, path, id));
     };
     webhook.history = tx
         .prepare(
