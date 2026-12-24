@@ -43,14 +43,15 @@ sender or the app:
 | App receives | `/webhooks/github` |
 
 `lb_try_duration` makes Caddy wait while hookjar can't be reached. A restart of hookjar takes
-up to 10 seconds, because it lets running deliveries end. We restarted it and ended it with
-`kill -9`, while six senders sent without a pause:
+up to 10 seconds, because it lets running deliveries end. We tested it while six senders sent
+without a pause:
 
-| | Without the line | With it |
-|---|---|---|
-| Webhooks that got a `502` | 122 of 446 | 1 of 325 |
+| | Webhooks that got a `502` |
+|---|---|
+| 20 restarts | 0 of 1,830 |
+| 20 times `kill -9` | 12 of 844, which were being received at that moment |
 
-The one was being received at the moment of the `kill -9`.
+Without the line, 122 of 446 got a `502` during two restarts and two `kill -9`.
 
 **What it covers:** the app crashing, restarting or being deployed, and hookjar restarting.
 **What it doesn't:** the whole server going down.
