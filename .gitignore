@@ -6,3 +6,6 @@
 *.db-wal
 *.lock
 !Cargo.lock
+
+/examples/*/target
+/examples/*/node_modules

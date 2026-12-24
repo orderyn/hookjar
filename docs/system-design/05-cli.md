@@ -155,7 +155,9 @@ hookjar replay --failed
   change. The exit code is `1` if that address can't be reached or didn't accept it.
 
 Some senders put a time in the signature and expect it to be recent. When you
-replay an old webhook, your app may reject it for that reason.
+replay an old webhook, your app may reject it for that reason. The same can happen after
+your app was down for a while. See
+[Signatures with a time limit](../../examples/README.md#signatures-with-a-time-limit).
 
 ## Health check
 

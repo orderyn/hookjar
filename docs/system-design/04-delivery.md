@@ -89,6 +89,8 @@ as the work. If it already exists, reply `200` and do nothing.
 Don't use `Hookjar-Event-Id` for this. If the sender resends an event, hookjar
 stores it as a new one with a new ID.
 
+The [example apps](../../examples/README.md) for Spring Boot and Node show how to do this.
+
 ## If a result can't be saved
 
 Suppose the app accepts a webhook but the disk is full, so we can't record it.

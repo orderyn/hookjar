@@ -54,7 +54,10 @@ cargo run -- status --db try.db
 ## Good to know
 
 - **Your app can get the same webhook twice**, for example after a crash. It should skip
-  events that it has already handled. [How to do that](docs/system-design/04-delivery.md#duplicates-what-the-app-must-do)
+  events that it has already handled. The [example apps](examples/README.md) for Spring Boot
+  and Node show how, and how to check signatures.
+- **Webhooks can arrive late**, after your app was down. Stripe's library refuses those that
+  are older than 5 minutes, unless you [turn that off](examples/README.md#signatures-with-a-time-limit).
 - **Old webhooks are deleted automatically**, 7 days after your app accepted them, or 30
   days after they failed. `--keep` and `--keep-failed` change that. Webhooks that still
   wait for your app are never deleted.
@@ -82,6 +85,9 @@ cargo clippy --all-targets --locked -- -D warnings
 ```bash
 cargo test --locked
 ```
+
+The [example apps](examples/README.md#test) have a test of their own, which needs Java and
+Node.
 
 Some of the tests kill hookjar with `kill -9` again and again, while webhooks arrive and
 while they are delivered. They check that none it confirmed are lost.

@@ -46,6 +46,29 @@ jobs:
       - run: rustup default stable
       - run: cargo test --locked
 
+  examples:
+    name: Example apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The oldest versions that examples/README.md promises.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.13
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: mvn -B -ntp package
+        working-directory: examples/spring-boot
+      - run: npm ci
+        working-directory: examples/node
+      - run: cargo test --locked --test examples -- --ignored
+
   oldest-rust:
     name: Builds with the oldest supported Rust
     runs-on: ubuntu-latest

@@ -61,8 +61,15 @@ checked too, but without waiting for it.
 
 ## Works with a real framework
 
-One example app in Spring Boot and one in Node, each checking a signature and
-skipping duplicates. They are tests and documentation at the same time.
+The [example apps](../../examples/README.md) in Spring Boot and Node check signatures and
+skip duplicates. They are tests and documentation at the same time. The same test runs
+both of them behind hookjar:
+
+- webhooks that arrive while the app is down or has the wrong secret are not lost
+- the app does its work once, although a webhook is sent twice or replayed
+- signatures stay valid for binary bodies, forms and bodies of 3 MB
+- after `kill -9` of the app and hookjar, while many webhooks are delivered, the app has
+  still handled each of them exactly once
 
 ## Works behind Caddy
 
@@ -82,5 +89,5 @@ numbers:
 
 ## On every push
 
-Formatting (`cargo fmt`), lints (`clippy`), and all tests, including the short crash
-tests. The long ones are run by hand for now.
+Formatting (`cargo fmt`), lints (`clippy`), and all tests, including the example apps and
+the short crash tests. The long ones are run by hand for now.
