@@ -182,7 +182,7 @@ jobs:
       - name: Try it on other Linux systems
         if: runner.os == 'Linux'
         run: |
-          for system in almalinux:8 amazonlinux:2023 debian:11-slim ubuntu:20.04 fedora:latest; do
+          for system in almalinux:8 amazonlinux:2023 debian:10-slim debian:11-slim ubuntu:20.04 fedora:latest; do
             echo "== $system"
             docker run --rm -v "$PWD:/here:ro" "$system" /here/.github/release/try.sh /here/hookjar
           done
