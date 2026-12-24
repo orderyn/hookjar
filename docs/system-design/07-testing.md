@@ -76,7 +76,13 @@ both of them behind hookjar:
 Run both setups from [09 Deployment](09-deployment.md) with a real Caddy. Stop the first
 hookjar in two ways: kill it, so connections are refused, and block its port, so they
 hang. In both cases new webhooks must get a `200` from the second, with their whole body,
-and without waiting for a health check.
+and without waiting for a health check. This must also work right after another webhook,
+because Caddy may still have a connection open.
+
+Also restart hookjar while many senders send. For each webhook, compare the body with the
+path: an old Caddy sent [the body of another one](09-deployment.md#which-caddy).
+
+This is done by hand, before a release and when the Caddyfiles change.
 
 ## Benchmark
 
