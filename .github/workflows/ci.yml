@@ -59,6 +59,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          # Maven Central sometimes refuses to send all of it again.
+          cache: maven
+          cache-dependency-path: examples/spring-boot/pom.xml
       - uses: actions/setup-node@v7
         with:
           node-version: 22.13

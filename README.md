@@ -4,11 +4,44 @@ A small server that sits in front of your app and receives webhooks for it. It s
 each one to disk, replies to the sender, then delivers it to your app and retries until
 your app accepts it. If your app is down, webhooks wait until it is back.
 
-> **Early version.** All the main features work, but there is no release yet, so you have to
-> build it yourself.
+> **Early version.** Until 1.0, options and commands can still change.
+> [What is new](CHANGELOG.md)
 
 ```
 Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
+```
+
+## Install
+
+hookjar is one file, and needs nothing else.
+
+**Linux** (Ubuntu 20.04, Debian 10, RHEL 8 or newer, on Intel, AMD or ARM):
+
+```bash
+curl -fsSL https://github.com/orderyn/hookjar/releases/latest/download/hookjar-linux-$(uname -m).tar.gz | tar xz hookjar
+```
+
+**macOS** (11 or newer, on Apple or Intel processors):
+
+```bash
+curl -fsSL https://github.com/orderyn/hookjar/releases/latest/download/hookjar-macos.tar.gz | tar xz hookjar
+```
+
+Then, on both:
+
+```bash
+sudo mkdir -p /usr/local/bin && sudo install hookjar /usr/local/bin/
+```
+
+**Windows:** download
+[hookjar-windows-x86_64.zip](https://github.com/orderyn/hookjar/releases/latest/download/hookjar-windows-x86_64.zip),
+and unpack `hookjar.exe`.
+
+**Everything else**, such as Alpine Linux: install [Rust](https://rustup.rs) and a C compiler,
+then build it:
+
+```bash
+cargo install --locked --git https://github.com/orderyn/hookjar
 ```
 
 ## Try it
@@ -16,7 +49,7 @@ Stripe, GitHub, ...  →  hookjar (saves, retries)  →  your app (any language)
 Here, your app takes webhooks at `http://localhost:8080/webhooks`:
 
 ```bash
-cargo run -- listen --forward http://localhost:8080/webhooks --db try.db
+hookjar listen --forward http://localhost:8080/webhooks --db try.db
 ```
 
 In another terminal, send a webhook. A `200` means that it is on disk:
@@ -28,11 +61,11 @@ curl -i -d '{"hello":"world"}' http://localhost:4000/stripe
 See how the delivery went:
 
 ```bash
-cargo run -- list --db try.db
+hookjar list --db try.db
 ```
 
 ```bash
-cargo run -- show 1 --db try.db
+hookjar show 1 --db try.db
 ```
 
 If your app is running, it got `POST /webhooks/stripe`. If it isn't, `list` says `app is
@@ -41,21 +74,21 @@ down`. Start it, and the webhook arrives within 15 seconds.
 Send it again, for example after you fixed a bug in your app:
 
 ```bash
-cargo run -- replay 1 --db try.db
+hookjar replay 1 --db try.db
 ```
 
 Check whether you missed anything:
 
 ```bash
-cargo run -- status --db try.db
+hookjar status --db try.db
 ```
 
 `hookjar --help` shows all commands, and `hookjar listen --help` the options of one.
 
 ## Use it on a server
 
-The **[user guide](docs/guide.md)** shows how to install hookjar, run it as a service, and put
-it behind Caddy. It also covers updates and typical problems.
+The **[user guide](docs/guide.md)** shows how to run hookjar as a service, and put it behind
+Caddy. It also covers updates and typical problems.
 
 ## Good to know
 
@@ -99,6 +132,13 @@ Some of the tests kill hookjar with `kill -9` again and again, while webhooks ar
 while they are delivered. They check that none it confirmed are lost.
 
 Changes go on a feature branch and are merged through a pull request.
+
+To publish a new version:
+
+1. In a pull request, change `version` in `Cargo.toml`, and describe the new version in
+   `CHANGELOG.md`. GitHub then builds the downloads and tries each of them on its own system.
+2. After merging it, open [Release](https://github.com/orderyn/hookjar/actions/workflows/release.yml)
+   and press "Run workflow". It builds and tries them again, and then publishes them.
 
 ## License
 

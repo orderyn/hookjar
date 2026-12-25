@@ -2,7 +2,6 @@ package com.example.webhooks;
 
 import java.util.Map;
 import java.util.TreeMap;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,9 +26,10 @@ class Pushes {
      */
     @Transactional(rollbackFor = Exception.class)
     public void save(String id, byte[] body) {
-        try {
-            db.sql("INSERT INTO webhooks (id) VALUES (?)").param(id).update();
-        } catch (DuplicateKeyException e) {
+        // The same in PostgreSQL. In MySQL, it is INSERT IGNORE.
+        String sql = "INSERT INTO webhooks (id) VALUES (?) ON CONFLICT DO NOTHING";
+        boolean isNew = db.sql(sql).param(id).update() == 1;
+        if (!isNew) {
             return;
         }
         String repository = json.readTree(body).at("/repository/full_name").stringValue();

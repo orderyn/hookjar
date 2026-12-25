@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use rusqlite::{Connection, OpenFlags};
@@ -24,6 +24,10 @@ pub fn default_path() -> Result<PathBuf> {
     Ok(dir.join("hookjar").join("hookjar.db"))
 }
 
+/// How long a starting server waits for the lock. `server_is_running` may hold it for a
+/// moment, and Windows can take a while to release that of a server that just ended.
+const LOCK_PATIENCE: Duration = Duration::from_secs(2);
+
 /// Held while a server runs. The system releases it even after `kill -9`.
 #[derive(Debug)]
 pub struct ServerLock {
@@ -37,13 +41,11 @@ impl ServerLock {
         let path = lock_path(db);
         let file = private_file(&path)
             .with_context(|| format!("can't open the lock file {}", path.display()))?;
-        let mut tries = 0;
+        let end = Instant::now() + LOCK_PATIENCE;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
-                // `server_is_running` may hold it for a moment.
-                Err(TryLockError::WouldBlock) if tries < 10 => {
-                    tries += 1;
+                Err(TryLockError::WouldBlock) if Instant::now() < end => {
                     sleep(Duration::from_millis(20));
                 }
                 Err(TryLockError::WouldBlock) => bail!(
@@ -356,7 +358,7 @@ mod tests {
         let asking = File::open(lock_path(&path)).unwrap();
         asking.lock_shared().unwrap();
         let soon = std::thread::spawn(move || {
-            sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(300));
             drop(asking);
         });
         ServerLock::acquire(&path).unwrap();

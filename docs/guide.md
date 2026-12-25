@@ -31,27 +31,21 @@ The [example apps](../examples/README.md) for Spring Boot and Node show how.
 
 ## 2. Install hookjar
 
-There are no downloads yet, so you build it yourself. On Ubuntu or Debian, install a C
-compiler first:
+hookjar is one file, and needs nothing else. This downloads the newest version for your type of
+processor:
 
 ```bash
-sudo apt install build-essential
-```
-
-Then [install Rust](https://rustup.rs), and build hookjar:
-
-```bash
-cargo install --locked --git https://github.com/orderyn/hookjar
+curl -fsSL https://github.com/orderyn/hookjar/releases/latest/download/hookjar-linux-$(uname -m).tar.gz | tar xz hookjar
 ```
 
 Put it where the whole system can use it:
 
 ```bash
-sudo install ~/.cargo/bin/hookjar /usr/local/bin/
+sudo install hookjar /usr/local/bin/
 ```
 
-It is this one file. If your server is too small to build it, build it on another computer
-with the same Linux version and type of processor, and copy the file.
+It runs on Ubuntu 20.04, Debian 10, RHEL 8 and everything newer. For other systems, such as
+Alpine Linux, [build it yourself](../README.md#install).
 
 ## 3. Run it as a service
 
@@ -249,8 +243,8 @@ sudo systemctl restart hookjar
 
 ## Update, move, remove
 
-**Update:** repeat the two commands from [Install hookjar](#2-install-hookjar) that build and
-copy it, then restart it.
+**Update:** read [what is new](../CHANGELOG.md), repeat the two commands from
+[Install hookjar](#2-install-hookjar), and restart it.
 
 **Move to another server:** set up hookjar there, but don't start it yet. Stop the old one,
 and copy the whole folder `/var/lib/hookjar`. Then, on the new server:

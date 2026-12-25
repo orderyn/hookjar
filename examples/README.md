@@ -62,7 +62,7 @@ WEBHOOK_SECRET=secret npm start
 In a second terminal, start hookjar:
 
 ```bash
-cargo run -- listen --forward http://localhost:8080/webhooks --db try.db
+hookjar listen --forward http://localhost:8080/webhooks --db try.db
 ```
 
 In a third one, send what GitHub would send:
